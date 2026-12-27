@@ -20,13 +20,17 @@ Three rules hold throughout:
 
 ## Reviewer completion
 
+For a round `prepare` started, `launch` saves the plan and `collect` does the rest of
+this section, the reviewers' timing and the labels. The commands here are for the
+[written steps](written-steps.md#finish-the-reviews).
+
 Use the run initialized in step 3, or initialize one now per
 [Save the run decisions](#save-the-run-decisions). Reuse its ID on retry.
 Save the plan after reviewer selection and
 before launching any child. Include `claude`, configured reviewers with decisions to record (including those
 excluded by selection, availability, approval or a gate), and each bot whose
 review you wait for or count on the reviewed head. Save the bot's final
-disposition from step 3 after the plan is written. A bot that was never
+disposition after the plan is written. A bot that was never
 requested is skipped; a requested bot that misses its deadline is timed out.
 Keep human comments separate from the reviewer count.
 

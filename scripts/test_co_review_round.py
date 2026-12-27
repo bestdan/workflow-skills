@@ -7,6 +7,7 @@ PATH, answers from a JSON file and logs each call, and the pre-flight's own
 sibling scripts answer from its COREVIEW_PREFLIGHT_DIR seam.
 """
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -77,10 +79,18 @@ elif "--method" in args:
             {"context": "co-review", "state": "pending", "description": text}]
         (home / "world.json").write_text(json.dumps(world))
     print(json.dumps({"url": "https://api.example/status"}))
-elif "statuses" in args[1]:
-    query = dict(p.split("=") for p in args[1].partition("?")[2].split("&"))
+elif name.startswith("api --paginate") and args[2].endswith("/timeline"):
+    print('[{"event": "labeled"}]')
+elif re.search("/commits/[0-9a-f]+$", args[1]):
+    print(json.dumps({"commit": {"committer": {"date": "2001-01-01T00:00:00Z"}}}))
+elif "?" in args[1]:
+    where, _, query = args[1].partition("?")
+    kinds = {"statuses": "statuses", "pulls/7/reviews": "reviews",
+             "pulls/7/comments": "inline", "issues/7/comments": "comments"}
+    (rows,) = [world[kind] for end, kind in kinds.items() if where.endswith(end)]
+    query = dict(p.split("=") for p in query.split("&"))
     size, page = int(query["per_page"]), int(query.get("page", 1))
-    print(json.dumps(world["statuses"][size * (page - 1) : size * page]))
+    print(json.dumps(rows[size * (page - 1) : size * page]))
 else:
     sys.exit(f"unexpected gh call: {args}")
 """
@@ -165,6 +175,9 @@ class RoundCase(unittest.TestCase):
             "diff": "diff --git a/x b/x\n+1\n",
             "repo": REPO,
             "statuses": [],
+            "reviews": [],
+            "inline": [],
+            "comments": [],
             "fail": [],
             "lock_state": False,
             "abort_during_post": False,
@@ -246,9 +259,6 @@ class PrepareTests(RoundCase):
         for name in ("raw", "metadata", "arguments"):
             self.assertEqual(os.stat(reply[name]).st_mode & 0o077, 0)
         self.assertEqual([r["name"] for r in reply["reviewers"]], ["codex"])
-        self.assertIn("await-pr-review.sh", reply["next"])
-        self.assertIn(self.head, reply["next"])
-        self.assertNotIn("--timeout", reply["next"])
 
         state = self.saved(run)
         self.assertEqual((state["pending"], state["outcome"]), ("posted", None))
@@ -420,7 +430,6 @@ class QuestionTests(RoundCase):
         reply = self.prepare("ok", "7", "--non-interactive")
         self.assertIn("codex", [r["name"] for r in reply["reviewers"]])
         self.assertFalse(self.config.exists())
-        self.assertIn("--timeout 1200", reply["next"])
         self.assertTrue(
             self.saved(reply["run_id"], "meta.json")["mode"]["non_interactive"]
         )
@@ -584,6 +593,8 @@ class NextTests(RoundCase):
 class LaunchCase(RoundCase):
     """`launch`, with the reviewers' own programs as stubs."""
 
+    LEVELS = {"id": "thought_level", "values": ["low", "high"]}
+
     def setUp(self):
         super().setUp()
         self.bin = self.home.parent / "bin"
@@ -630,6 +641,25 @@ class LaunchCase(RoundCase):
         path = self.home / name
         path.write_text(json.dumps(value))
         return str(path)
+
+    def catalog(self, name="catalog.json", codex=("gpt-6.1-terra",), agy=True):
+        def provider(instance, driver, models):
+            return {
+                "providerInstanceId": instance,
+                "driverKind": driver,
+                "models": models,
+                "canRunChildTask": True,
+                "canRunCrossProviderChildTask": True,
+                "constraints": [],
+            }
+
+        hydrogen = {"id": "gemini-4-hydrogen", "options": [self.LEVELS]}
+        served = [hydrogen] if agy else [{"id": "gemini-4-neon"}]
+        providers = [
+            provider("codex", "codex", [{"id": m} for m in codex]),
+            provider("antigravity", "antigravity", served),
+        ]
+        return self.file(name, {"providers": providers})
 
 
 class LaunchTests(LaunchCase):
@@ -848,27 +878,6 @@ class LaunchGuardTests(LaunchCase):
 
 
 class HostLaunchTests(LaunchCase):
-    LEVELS = {"id": "thought_level", "values": ["low", "high"]}
-
-    def catalog(self, name="catalog.json", codex=("gpt-6.1-terra",), agy=True):
-        def provider(instance, driver, models):
-            return {
-                "providerInstanceId": instance,
-                "driverKind": driver,
-                "models": models,
-                "canRunChildTask": True,
-                "canRunCrossProviderChildTask": True,
-                "constraints": [],
-            }
-
-        hydrogen = {"id": "gemini-4-hydrogen", "options": [self.LEVELS]}
-        served = [hydrogen] if agy else [{"id": "gemini-4-neon"}]
-        providers = [
-            provider("codex", "codex", [{"id": m} for m in codex]),
-            provider("antigravity", "antigravity", served),
-        ]
-        return self.file(name, {"providers": providers})
-
     def test_hosted_reviewers_get_a_model_and_a_prompt(self):
         self.start(["codex", "agy", "copilot", "grok"])
         self.assertIn("--catalog", self.launch("again", "--route", "t3")["next"])
@@ -951,6 +960,349 @@ class HostLaunchTests(LaunchCase):
         self.assertEqual((list(found), list(skips)), (["agy"], ["codex"]))
         # Its earlier skip is on record, so its result has to replace that.
         self.assertEqual(found["agy"]["record_with"], "--replace")
+
+
+class CollectCase(LaunchCase):
+    """`collect`, with reviews left where the launched reviewers leave them."""
+
+    AGENT = "a0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.home / ".claude" / "co-review-input"
+        self.own = self.home / "own.md"
+        self.own.write_text("- a.py:3: mine\n")
+        self.executable(self.bin / "sleep", "#!/bin/sh\nexec /bin/sleep 1\n")
+
+    def begin(self, reviewers, *argv):
+        """A launched round, late enough that an unrequested bot is not waited for."""
+        self.start(reviewers, *argv)
+        gate = ("--book", "GATE: pass agent=book") if "book" in reviewers else ()
+        self.entries, _ = self.launches("--route", "cli", *gate)
+        self.bot_time(500)
+
+    def state_file(self):
+        return self.folder / "record" / f"{self.run_id}.inputs" / "round.json"
+
+    def bot_time(self, left):
+        state = json.loads(self.state_file().read_text())
+        state["bot_deadline"] = int(time.time()) + left
+        self.state_file().write_text(json.dumps(state))
+
+    def bot(self, *reviewed, requested=True):
+        """Say whether the bot was asked, and which commits it has reviewed."""
+        login = "copilot-pull-request-reviewer"
+        view = {
+            **self.view,
+            "reviewRequests": [{"login": "Copilot"}] if requested else [],
+            "reviews": [
+                {"author": {"login": login}, "commit": {"oid": sha}} for sha in reviewed
+            ],
+        }
+        self.world(views=[view])
+
+    def ran(self, name, output, stamps="100\n160 exit=0\n"):
+        entry = self.entries[name]
+        Path(entry["stamps"]).write_text(stamps)
+        if output is not None:
+            Path(entry["output"]).write_text(output)
+
+    def transcript(self, prompt, reply):
+        path = self.home / f".claude/projects/p/s/subagents/agent-{self.AGENT}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"type": "user", "message": {"content": prompt}},
+            {
+                "type": "assistant",
+                "message": {
+                    "id": "m",
+                    "model": "claude-x",
+                    "stop_reason": "end_turn",
+                    "content": reply,
+                },
+            },
+        ]
+        for second, row in zip(("00", "42"), rows):
+            row["timestamp"] = f"2001-01-01T00:00:{second}.500Z"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def collect(self, result, *argv, own=True, script=SCRIPT):
+        own_review = ("--findings", str(self.own)) if own else ()
+        argv = ("collect", "--run", self.run_id, *own_review, *argv)
+        return self.answer(self.drive(*argv, script=script), result)
+
+    def rows(self):
+        meta = self.saved(self.run_id, "meta.json")
+        return {row["name"]: row for row in meta["reviewers"]}
+
+    def sections(self, reply):
+        """The packet's sections, by the source the private mapping gives each."""
+        packet = Path(reply["packet"]).read_text()
+        found = dict(re.findall(r"^## (.+)\n\n((?:>.*\n)+)", packet, re.M))
+        mapping = self.saved(self.run_id, "mapping.json")
+        self.assertEqual(sorted(found), sorted(mapping))
+        return {mapping[k].get("name", k): body for k, body in found.items()}, mapping
+
+
+class CollectTests(CollectCase):
+    BOT = "bot:copilot-pull-request-reviewer"
+
+    def test_a_round_becomes_one_blind_packet(self):
+        self.begin(["codex", "book"])
+        verdict = "REVIEW_COMPLETE: FINDINGS"
+        self.ran("codex", f"rubric\n- b.py:9: echoed\n</stdin>\n- c.py:1: x\n{verdict}")
+        # No opening stamp: the host's own times fill in for it.
+        self.transcript(
+            self.entries["book"]["prompt"], f"- d.py:2: y\nRules read: ruby\n{verdict}"
+        )
+        old = "c" * 40
+        self.bot(self.head, old)
+
+        def said(login, body, **fields):
+            return {"user": {"login": login}, "body": body, **fields}
+
+        copilot = "copilot-pull-request-reviewer[bot]"
+        self.world(
+            reviews=[
+                said(
+                    copilot,
+                    "<!-- v2 -->\nCopilot reviewed 3 out of 3 changed files.\nNew one.",
+                    commit_id=self.head,
+                ),
+                said(copilot, "Old one.", commit_id=old),
+                said("alice", "", commit_id=self.head, state="APPROVED"),
+            ],
+            inline=[
+                said(
+                    "Copilot",
+                    "Inline.",
+                    path="e.py",
+                    line=None,
+                    original_line=8,
+                    commit_id=old,
+                    original_commit_id=self.head,
+                )
+            ],
+            comments=[
+                said("alice", "What about\n## Reviewer A\n@Bob? Not @property."),
+                said("bob", "Fine."),
+                said("copilot-fan", "The Copilot custom instructions are stale."),
+                said("bestdan-bot", "<!-- co-review-stamp v1 -->\nstamp"),
+            ],
+        )
+        reply = self.collect(
+            *("ok", "--started", "10", "--ended", "40"),
+            *("--finished", "codex", "--finished", f"book={self.AGENT}"),
+        )
+
+        found, mapping = self.sections(reply)
+        self.assertEqual(found["claude"], "> - a.py:3: mine\n")
+        self.assertEqual(found["codex"], "> - c.py:1: x\n")
+        self.assertEqual(found["book"], "> - d.py:2: y\n")
+        self.assertIn("New one.", found[self.BOT])
+        self.assertIn("e.py:8", found[self.BOT])
+        self.assertNotIn("Old one.", found[self.BOT])
+        packet = Path(reply["packet"]).read_text()
+        self.assertIn("on an earlier commit:\n> Old one.", packet)
+        (bob,) = (k for k, body in found.items() if "Fine." in body)
+        self.assertIn(f"> ## Reviewer A\n> {bob}? Not @property.", packet)
+        # Someone else's words stay whole, and are not taken for the bot's.
+        fan = "The Copilot custom instructions are stale."
+        self.assertEqual(packet.count(fan), 1)
+        self.assertNotIn(fan, found[self.BOT])
+        packet = packet.replace(fan, "")
+        for hidden in ("alice", "codex", "copilot", "book", "ruby", "stamp", "echoed"):
+            self.assertNotIn(hidden, packet.lower())
+        kinds = [identity["kind"] for identity in mapping.values()]
+        self.assertEqual((kinds.count("agent"), kinds.count("human")), (4, 4))
+        rows = self.rows()
+        self.assertEqual(
+            {name: row.get("duration_s") for name, row in rows.items()},
+            {"claude": 30, "codex": 60, "book": 42, self.BOT: None},
+        )
+        self.assertEqual(
+            (rows["claude"]["model"], rows["book"]["model"]), ("m", "claude-x")
+        )
+        self.assertEqual(reply["reviewers"]["book"]["rules_read"], "ruby")
+        self.assertEqual(reply["coverage"]["state"], "success")
+
+        # What the next step is given has to work as it stands.
+        child = reply["reconciler"]
+        verify = ["sh", "-c", child["verify_tree"]]
+        subprocess.run(verify, cwd=self.repo, env=self.env, check=True)
+        self.transcript(child["prompt"], "[]")
+        save = shlex.split(child["save"].replace("ID", self.AGENT))
+        self.answer(self.drive(*save[2:]), "ok")
+
+        # Finished: the answer is saved, and nothing in it can change.
+        self.world(fail=["pr view"])
+        self.assertEqual(self.collect("ok", own=False), reply)
+        self.own.write_text("- other\n")
+        self.collect("again")
+        self.assertIn("collect", self.launch("again")["reason"])
+        proc = self.drive("next", "--run", self.run_id)
+        self.assertIn(f"collect --run {self.run_id}", self.answer(proc, "ok")["next"])
+
+    def test_each_reviewer_is_settled_on_its_own(self):
+        custom = [
+            {"name": n, "command": "cat"} for n in ("late", "auth", "gone", "lock")
+        ]
+        self.start(["codex", "copilot", "crush", *custom])
+        approve = [x for c in custom for x in ("--approve", c["name"])]
+        self.entries, _ = self.launches("--route", "cli", *approve)
+        self.bot_time(500)
+        self.ran("codex", "- a.py:1: x", stamps="100\n")
+        self.ran("copilot", "REVIEW_COMPLETE: PASS")
+        self.ran("late", "- a.py:1: partial", stamps="100\n")
+        self.ran("auth", "Error: not logged in")
+        self.ran("lock", None, stamps="100\n100 exit=3\n")
+        done = [
+            x for n in ("codex", "copilot", "auth", "lock") for x in ("--finished", n)
+        ]
+        reply = self.collect("again", *done, "--timed-out", "late", own=False)
+        self.assertEqual(sorted(reply["outstanding"]), ["claude", "codex", "gone"])
+        self.assertIn("closing stamp", reply["outstanding"]["codex"])
+        self.assertEqual(self.rows()["copilot"]["disposition"], "ran")
+
+        self.collect("again", "--finished", "crush")  # `launch` skipped it
+        self.collect("again", "--finished", "late")  # it is on record as timed out
+        self.ran("codex", "- a.py:1: x")
+        reply = self.collect("ok", "--failed", "gone=refused")
+        rows = {n: (r["disposition"], r.get("reason")) for n, r in self.rows().items()}
+        self.assertEqual(rows["late"], ("timed-out", "still running at its deadline"))
+        self.assertEqual(rows["gone"], ("failed", "refused"))
+        self.assertEqual(rows["auth"][0], "failed")
+        self.assertEqual(rows["lock"][0], "skipped")
+        self.assertEqual(rows["crush"][0], "skipped")
+        self.assertGreater(self.rows()["late"]["duration_s"], 0)
+        self.assertEqual(
+            (reply["coverage"]["failures"], sorted(reply["coverage"]["skipped"])),
+            (["gone failed", "late timed-out"], ["auth", self.BOT, "crush", "lock"]),
+        )
+        self.assertEqual(
+            sorted(self.sections(reply)[0]), ["claude", "codex", "copilot"]
+        )
+
+    def test_a_hosted_reviewer_is_recorded_with_its_route_and_actual_model(self):
+        self.start(["agy"])
+        argv = ("--route", "t3", "--catalog", self.catalog())
+        entry = self.launches(*argv)[0]["agy"]
+        self.bot_time(500)
+        self.assertIn("CHILD_ID", str(self.collect("again", "--finished", "agy")))
+        self.executable(self.bin / "t3", '#!/bin/sh\ncat "$HOME/thread.json"\n')
+        thread = {"status": "completed", "activeRunId": None, "latestRunId": "r"}
+        thread.update(
+            createdAt="2001-01-01T00:00:00Z", updatedAt="2001-01-01T00:01:00Z"
+        )
+        said = (("user", entry["prompt"]), ("assistant", "REVIEW_COMPLETE: PASS"))
+        messages = [{"role": r, "runId": "r", "text": t} for r, t in said]
+        self.file("thread.json", {"thread": thread, "messages": messages})
+        argv = ("--finished", "agy=thread:1", "--actual-model", "agy=other")
+        reply = self.collect("ok", *argv)
+        row = self.rows()["agy"]
+        expected = {
+            "disposition": "ran",
+            "duration_s": 60,
+            "route": "t3",
+            "requested_model": entry["requested_model"],
+            "dispatch_model": "gemini-4-hydrogen",
+            "dispatch_options": {"thought_level": "high"},
+            "model": "other",
+        }
+        self.assertEqual({key: row.get(key) for key in expected}, expected)
+        self.assertEqual(self.sections(reply)[0]["agy"], "> No findings.\n")
+
+    def test_a_saved_reply_counts_when_its_stamp_was_refused(self):
+        self.begin(["book"])
+        self.bot_time(500)
+        output = Path(self.entries["book"]["output"])
+        output.write_text("- a.py:1: x\nREVIEW_COMPLETE: FINDINGS\n")
+        reply = self.collect("ok", "--finished", "book")
+        self.assertEqual(reply["reviewers"]["book"]["verdict"], "FINDINGS")
+        row = self.rows()["book"]
+        self.assertEqual((row["disposition"], row.get("duration_s")), ("ran", None))
+
+    def test_the_bot_keeps_one_deadline(self):
+        self.begin(["codex"], "--remote")
+        self.bot("c" * 40)
+        # One slice of the wait is cut to a second, to see it end before the deadline.
+        short = self.home / "short.py"
+        short.write_text(
+            "import importlib.util as u, sys\n"
+            f"spec = u.spec_from_file_location('r', {str(SCRIPT)!r})\n"
+            "r = u.module_from_spec(spec); spec.loader.exec_module(r)\n"
+            "r.WAIT_SLICE = 1\nsys.exit(r.main())\n"
+        )
+        before = self.saved(self.run_id)["bot_deadline"]
+        reply = self.collect("again", script=short)
+        self.assertIn("has not posted its review", reply["reason"])
+        self.assertEqual(self.saved(self.run_id)["bot_deadline"], before)
+        self.assertNotIn(self.BOT, self.rows())
+        self.bot_time(1)
+        # An earlier call was killed after it recorded the bot and before it saved.
+        recorder = str(ROOT / "scripts" / "co-review-record-inputs.py")
+        argv = ("reviewer", "--run-id", self.run_id, "--name", self.BOT)
+        subprocess.run(
+            [sys.executable, recorder, *argv, "--disposition", "ran"],
+            env=self.env,
+            check=True,
+        )
+        reply = self.collect("ok")
+        self.assertEqual(reply["reviewers"][self.BOT]["disposition"], "timed-out")
+
+    def test_prepare_sets_the_deadline_by_whether_anyone_attends(self):
+        for flags, wait in (([], 900), (["--non-interactive"], 1200)):
+            before = time.time()
+            run = self.prepare("ok", "7", *flags)["run_id"]
+            left = self.saved(run)["bot_deadline"] - before
+            self.assertTrue(wait - 1 <= left <= wait + 60, left)
+
+
+class CollectGuardTests(CollectCase):
+    def test_a_pr_that_moved_during_the_reviews_ends_the_round(self):
+        self.begin(["codex"], "--remote")
+        self.world(views=[{**self.view, "baseRefOid": "c" * 40}])
+        reply = self.collect("stop")
+        self.assertIn("base-moved", reply["reason"])
+        self.assertTrue(reply["status_posted"])
+        self.assertEqual(self.posted()[-1][0], "failure")
+
+    def test_an_interrupted_call_keeps_its_labels(self):
+        self.begin(["codex"], "--remote")
+        self.world(fail=["api repos/bestdan/demo/pulls/7/comments?per_page=100&page=1"])
+        self.assertIn("502", self.collect("again")["reason"])
+        # Stopped between the labels and the packet.
+        self.world(fail=[], comments=[{"user": {"login": "claude"}, "body": "Hm."}])
+        self.collect("ok")
+        state = json.loads(self.state_file().read_text())
+        del state["phases"]["collect"]
+        self.state_file().write_text(json.dumps(state))
+        before = self.saved(self.run_id, "mapping.json")
+        late = [{"user": {"login": n}, "body": "Hm."} for n in ("claude", "zoe")]
+        self.world(comments=late)
+        self.collect("ok", own=False)
+        after = self.saved(self.run_id, "mapping.json")
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertEqual(len(after), 3)
+
+    def test_what_cannot_run_yet_says_so(self):
+        self.start(["codex"])
+        self.assertIn("launch", self.collect("again")["next"])
+        self.launch("ok", "--route", "cli")
+        lock = self.state_file().with_name(".collect.lock")
+        with lock.open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertIn("another `collect`", self.collect("again")["reason"])
+        self.own.write_text("\n")
+        self.assertIn("empty", self.collect("again")["reason"])
+        run = ("collect", "--run", self.run_id)
+        for argv in (
+            ("--started", "1"),
+            ("--started", "2", "--ended", "1"),
+            ("--finished", "codex", "--timed-out", "codex"),
+            ("--finished", "codex=../x"),
+        ):
+            self.assertEqual(self.drive(*run, *argv).returncode, 2)
 
 
 class SaveReplyTests(RoundCase):
