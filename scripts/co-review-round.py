@@ -2666,7 +2666,8 @@ def write_out(run_id: str, pr: Dict[str, Any], kept: Dict[str, Any]) -> Dict[str
         if code in (0, status_script.SKIPPED):
             done["status"] = line
         else:
-            failed["status"] = line.partition("reason=")[2] or line
+            line = line.partition("reason=")[2] or line
+            failed["status"] = line or f"co-review-status.py exited {code}"
         save_record(run_id, kept)
     return failed
 

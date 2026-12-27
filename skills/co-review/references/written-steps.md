@@ -176,7 +176,7 @@ from **Spawn it**, and take the other items when the reconciler returns.
 
 This is the part of `SKILL.md` step 8 that `co-review-round.py record` does for the
 rounds `prepare` starts. In the claude.ai zip, use the bundled `scripts/` by absolute
-path, and stop after item 3.
+path, and stop after item 3: the zip has no recorder.
 
 1. **Before the spawn,** run `"${CLAUDE_PLUGIN_ROOT}/scripts/tree-drift-guard.sh" snapshot "<TREE_SNAPSHOT>"`
    with a temp path outside the worktree. Put `co-review-child: run=<run_id> role=reconciler attempt=1`

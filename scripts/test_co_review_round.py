@@ -66,10 +66,15 @@ elif name == "api user":
 elif "--method" in args and "/issues/" in " ".join(args):
     if world["fail_stamp"]:
         sys.exit("gh: HTTP 502")
+    if world["move_on_stamp"]:
+        world["views"][0]["headRefOid"] = "c" * 40
+        (home / "world.json").write_text(json.dumps(world))
     print(json.dumps({"html_url": "https://github.example/stamp"}))
 elif name.startswith("api --paginate") and args[2].endswith("/issues/7/comments"):
     pass
 elif "--method" in args:
+    if world["fail_status"]:
+        sys.exit("gh: HTTP 502")
     if world["lock_state"]:
         for folder in (home / ".claude/co-review-input/record").glob("*.inputs"):
             folder.chmod(0o500)
@@ -186,6 +191,8 @@ class RoundCase(unittest.TestCase):
             "comments": [],
             "fail": [],
             "fail_stamp": False,
+            "fail_status": False,
+            "move_on_stamp": False,
             "lock_state": False,
             "abort_during_post": False,
             "abort_during_view": None,
@@ -1442,8 +1449,8 @@ class RecordTests(CollectCase):
         self.assertEqual((len(self.posted()), len(self.stamps())), (posts, 1))
         self.assertEqual(len(self.ledger_rows()), 3)
 
-    def test_nothing_is_published_on_a_ledger_call_that_was_cut_off(self):
-        self.begin_record()
+    def cut_off(self, word, code, why):
+        """A driver whose one call naming `word` does its work and then ends badly."""
         cut = self.home / "cut.py"
         cut.write_text(
             "import importlib.util as u, sys\n"
@@ -1452,11 +1459,16 @@ class RecordTests(CollectCase):
             "real = r.run\n"
             "def run(argv, timeout=300):\n"
             "    done = real(argv, timeout)\n"
-            "    return (127, b'', 'timed out') if 'finish' in argv else done\n"
+            f"    cut = any(str(a).endswith({word!r}) for a in argv)\n"
+            f"    return ({code}, b'', {why!r}) if cut else done\n"
             "r.run = run\n"
             "sys.exit(r.main())\n"
         )
-        reply = self.record("again", script=cut)
+        return cut
+
+    def test_nothing_is_published_on_a_ledger_call_that_was_cut_off(self):
+        self.begin_record()
+        reply = self.record("again", script=self.cut_off("finish", 127, "timed out"))
         self.assertIn("timed out", reply["reason"])
         self.assertEqual((self.stamps(), self.posted()[-1][0]), ([], "pending"))
         # The ledger has these grades after all, so no others are taken.
@@ -1477,6 +1489,35 @@ class RecordTests(CollectCase):
         self.world(fail_stamp=False)
         self.record("ok")
         self.assertEqual(len(self.ledger_rows()), 3)
+
+    def test_a_status_that_was_not_posted_is_the_only_write_made_again(self):
+        self.begin_record()
+        self.world(fail_status=True)
+        failed = self.record("again")["failed"]
+        self.assertEqual(list(failed), ["status"])
+        self.assertIn("502", failed["status"])
+        self.world(fail_status=False)
+        killed = self.cut_off("co-review-status.py", -9, "")
+        failed = self.record("again", script=killed)["failed"]
+        self.assertEqual(failed, {"status": "co-review-status.py exited -9"})
+        self.record("ok")
+        self.assertEqual(self.posted()[-1][0], "success")
+        self.assertEqual((len(self.stamps()), len(self.ledger_rows())), (1, 3))
+
+    def test_a_pr_that_moves_after_the_stamp_gets_no_status(self):
+        self.begin_record()
+        self.world(move_on_stamp=True)
+        reply = self.record("again")
+        self.assertEqual(list(reply["failed"]), ["status"])
+        self.assertIn("PR guard publish", reply["failed"]["status"])
+        self.assertEqual(self.posted()[-1][0], "pending")
+        self.assertIsNone(self.saved(self.run_id)["outcome"])
+
+    def test_an_owner_who_gets_no_status_is_not_a_failure(self):
+        self.begin_record()
+        self.env["WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS"] = "someone-else"
+        self.assertIn("skipped", self.record("ok")["written"]["status"])
+        self.assertEqual(self.posted()[-1][0], "pending")
 
     def test_only_this_runs_own_whole_reply_is_recorded(self):
         self.begin_record()
