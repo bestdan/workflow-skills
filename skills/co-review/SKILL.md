@@ -314,7 +314,7 @@ label is the only signal of how hard each finding is meant to land.
 
       Explain the recommendation. In attended default PR mode, ask whether to proceed with publication or reverse a decided item, and wait for the reply before finishing evidence or carrying status. If the user declines publication, end with the chat summary and skip final evidence, re-stamping, carry and shadow landing. In local or unattended runs, record the recommendation in the summary without asking. If the user overturns a decided item after push and before publishing evidence, record the deferred reversal, set the recommendation to `another round` before finishing evidence, and skip carry. The user or orchestrator starts that round on the new head.
 
-      **Finish default PR rounds**, with or without a fix commit. Update step 9's file to the final dispositions and add `recommendation`, `consult_calls`, `verification_open`, `post_release` and, with a fix commit, `applied_behavioural` ([values](references/stamping.md#the-evidence-record)). Then run this, with `--declined` in place of `--decisions` when the user declined:
+      **Finish the driver's round**, with or without a fix commit. Update step 9's file to the final dispositions and add `recommendation`, `consult_calls`, `verification_open`, `post_release` and, with a fix commit, `applied_behavioural` ([values](references/stamping.md#the-evidence-record)). Then run, with `--declined` in place of `--decisions` when the user declined:
 
       ```bash
       python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" close --run <run_id> --decisions <file>

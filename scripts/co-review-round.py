@@ -131,7 +131,8 @@ fix-check
   never reached the PR is forgotten.
   --decisions   the file `close` takes, as far as it is decided. Only `findings` is
                 read. The answer then has `verdict`, the overview's. With no finding
-                marked `fixed` there is nothing to edit, and the guard does not run.
+                marked `fixed` there is nothing to edit, and the guard runs only
+                to see whether a fix that `push` allowed was withdrawn.
   --with-edits  the round's own edits are there. Use it before staging and before
                 each later batch. The answer's `changes` shows what changed.
 
@@ -2947,6 +2948,18 @@ def save_fields(run_id: str, **fields: Any) -> None:
         record.write_json(path, {**state, **fields})
 
 
+def save_fix(run_id: str, fix: Optional[str], **fields: Any) -> None:
+    """Save the fix commit that `push` allowed, or that there is none."""
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        stop_if_aborted(state)
+        if state.get("fix") != fix:
+            # What `close` kept was decided with the other fix, or with none.
+            state.pop("close", None)
+        state["fix"] = fix
+        record.write_json(path, {**state, **fields})
+
+
 def require_grades(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     """The PR `prepare` pinned, once `record` has published the round's grades."""
     same_round(run_id, state)
@@ -2998,18 +3011,22 @@ def fix_check_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn
     run_id = args.run
     pr = require_grades(run_id, state)
     facts: Dict[str, Any] = {"run_id": run_id}
+    nothing = None
     if args.decisions:
         findings = read_decisions(run_id, args.decisions)["findings"]
         facts["verdict"] = evidence_script.rolled_verdict(findings)
         if not args.with_edits and all(f["disposition"] != "fixed" for f in findings):
-            raise Done(
+            nothing = Done(
                 "ok",
                 **facts,
                 edit=False,
-                next="No finding is marked `fixed`, so the checkout was not checked. "
-                "Present the findings, as step 9 of SKILL.md says. If the user's "
-                "answers add a fix, mark it and run this again before you edit.",
+                next="No finding is marked `fixed`. Present the findings, as step 9 of "
+                "SKILL.md says. If the user's answers add a fix, mark it and run this "
+                "again before you edit.",
             )
+    # A saved fix may have been withdrawn, which takes the guard to tell.
+    if nothing and not state.get("fix"):
+        raise nothing
     # Once a target is saved, a later check must find the same one.
     remote = [f"--remote={state['target']['remote']}"] if state.get("target") else []
     edits = ["--with-edits"] if args.with_edits else []
@@ -3017,14 +3034,10 @@ def fix_check_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn
     if reason:
         fix_blocked("fix", reason, state, fix_line(args), facts)
     target = json.loads(out.splitlines()[0].partition("phase=fix ")[2])
-    with round_lock(run_id) as path:
-        latest = record.read_json(path)
-        stop_if_aborted(latest)
-        # The PR and the checkout are both at the reviewed head, so a fix that `push`
-        # allowed was withdrawn. What `close` kept was decided with that fix.
-        if latest.pop("fix", None):
-            latest.pop("close", None)
-        record.write_json(path, {**latest, "target": target})
+    # The PR and the checkout are both at the reviewed head, so any fix was withdrawn.
+    save_fix(run_id, None, target=target)
+    if nothing:
+        raise nothing
     if not args.with_edits:
         raise Done(
             "ok",
@@ -3133,7 +3146,7 @@ def push_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         recover(pr, fix, "the PR merged before the fix was pushed")
     if reason:
         fix_blocked("push", reason, state, line, facts)
-    save_fields(run_id, fix=fix)
+    save_fix(run_id, fix)
     summary = text(["git", "show", "--stat", "--format=%s", fix])[1]
     raise Done(
         "ok",
@@ -3184,12 +3197,19 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
             again("`close` has already published this round", "Report that. It stands.")
         if args.decisions and state["outcome"] == "declined":
             again("this round was declined, and has ended", "Report that. It stands.")
+        if args.decisions:
+            given = close_decisions(run_id, args.decisions, state.get("fix"))
+            if given != state["close"]["decisions"]:
+                again(
+                    "this round has already ended with other decisions",
+                    "Report that. Those stand.",
+                )
         raise Done(**state["phases"]["close"]["answer"])
     pr = require_grades(run_id, state)
     kept = state.get("close", {"decisions": None, "done": {}})
     fix = state.get("fix")
-    # Changed decisions empty `done`, and the PR still has the earlier evidence.
-    stamped_before = kept.get("stamped", False) or "stamp" in kept["done"]
+    # Kept apart from `close`, whose receipts go when the decisions or the fix change.
+    stamped_before = state.get("stamped", False)
     if args.declined and stamped_before:
         again(
             "the evidence is already on the PR, so the round cannot be declined",
@@ -3208,10 +3228,10 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         else:
             decisions = kept["decisions"]
         if decisions != kept["decisions"]:
-            kept = {"decisions": decisions, "done": {}, "stamped": stamped_before}
+            kept = {"decisions": decisions, "done": {}}
     if decisions is not None:
         # Before anything can ask for a rerun, which then need not name the file.
-        save_fields(run_id, close=kept)
+        save_fields(run_id, close=kept, stamped=True)
     already = (
         "The evidence was already on the PR, and nothing more was published."
         if stamped_before

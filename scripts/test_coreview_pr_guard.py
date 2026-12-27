@@ -584,7 +584,7 @@ class SkillGuardTests(unittest.TestCase):
             step.group(),
             r"If the user declines publication, end with the chat summary and skip "
             r"final evidence, re-stamping, carry and shadow landing(?s:.*)"
-            r"Finish default PR rounds(?s:.*)`--declined`",
+            r"Finish the driver's round(?s:.*)`--declined`",
         )
         self.assertRegex(
             step.group(),

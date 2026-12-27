@@ -1703,6 +1703,9 @@ class CloseTests(CloseCase):
         self.assertIn("ended", self.phase("abort", "ok", "--reason", "x")["reason"])
         self.assertIn("Nothing", self.phase("next", "ok")["next"])
         self.assertEqual((len(self.stamps()), self.outcome()), (3, "completed"))
+        self.phase("close", "ok", *self.decide())
+        reply = self.phase("close", "again", *self.decide(verification_open=1))
+        self.assertIn("other decisions", reply["reason"])
 
     def test_a_round_with_nothing_to_fix_skips_the_checkout(self):
         (self.repo / "mine.txt").write_text("the user's own work\n")
@@ -1854,6 +1857,33 @@ class FixGuardTests(CloseCase):
         reply = self.phase("close", "ok", *self.decide("deferred"))
         self.assertNotIn("fix_commit", reply)
         self.assertEqual(len(self.stamps()), 2)
+
+    def test_a_withdrawn_fix_is_forgotten_when_nothing_is_left_to_fix(self):
+        self.phase("fix-check", "ok", *self.decide())
+        self.commit()
+        self.phase("push", "ok")
+        self.git("reset", "-q", "--hard", self.head)
+        reply = self.phase("fix-check", "ok", *self.decide("deferred"))
+        self.assertFalse(reply["edit"])
+        self.phase("close", "ok", *self.decide("deferred"))
+
+    def test_a_late_first_fix_needs_new_decisions(self):
+        self.world(fail_stamp=True)
+        self.phase("close", "again", *self.decide("deferred"))
+        self.world(fail_stamp=False)
+        self.pushed()
+        self.assertIn("no decisions", self.phase("close", "again")["reason"])
+        self.phase("close", "ok", *self.decide())
+
+    def test_evidence_outlives_a_fix_taken_back_from_the_pr(self):
+        self.pushed()
+        self.world(fail_status=True)
+        self.phase("close", "again", *self.decide())
+        self.git("reset", "-q", "--hard", self.head)
+        self.live()
+        self.phase("fix-check", "ok")
+        reply = self.phase("close", "again", "--declined")
+        self.assertIn("already on the PR", reply["reason"])
 
     def test_a_folder_is_not_taken_for_a_sandbox_file(self):
         nested = self.repo / ".nested"
