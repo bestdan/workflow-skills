@@ -9,8 +9,8 @@ does not cover yet. Read it only for one of these.
 
 ## Default review led by Codex
 
-Take steps 1 to 3 below. Continue in `SKILL.md` from step 3's bot wait, then
-take [steps 4 and 5](#step-4-resolve-the-reviewers) below.
+Take steps 1 to 3 below, [the bot wait](#the-bot-wait-and-the-prs-comments), then
+[steps 4 and 5](#step-4-resolve-the-reviewers).
 
 ## Local review
 
@@ -26,15 +26,17 @@ when step 5 needs it.
 ## Posting a review
 
 Take steps 1 to 3 below, with `--mode post` in the pre-flights and the guard.
-Never post a pending status. Continue in `SKILL.md` from step 3's bot wait, then
-take [steps 4 and 5](#step-4-resolve-the-reviewers) below.
+Never post a pending status. Then take
+[the bot wait](#the-bot-wait-and-the-prs-comments) and
+[steps 4 and 5](#step-4-resolve-the-reviewers).
 
 ## GitHub Actions review
 
 Take steps 1 to 3 below under the
 [GitHub Actions rules](pr-guards.md#github-actions), which replace the
-pre-flights and the PR diff with a pinned capture. Continue in `SKILL.md` from
-step 3's bot wait, then take [steps 4 and 5](#step-4-resolve-the-reviewers) below.
+pre-flights and the PR diff with a pinned capture. Then take
+[the bot wait](#the-bot-wait-and-the-prs-comments) and
+[steps 4 and 5](#step-4-resolve-the-reviewers).
 
 ## Chat-only review
 
@@ -49,8 +51,8 @@ user chose this path without `prepare`, take steps 1 and 2 first.
 3. Start the run record with [`init`](recording.md#save-the-run-decisions), using
    the handed-over `run_id`, or one from `mint` when `prepare` did not run. Post
    no pending status.
-4. Continue in `SKILL.md` from step 3's bot wait, then take
-   [steps 4 and 5](#step-4-resolve-the-reviewers) below.
+4. Take [the bot wait](#the-bot-wait-and-the-prs-comments), then
+   [steps 4 and 5](#step-4-resolve-the-reviewers).
 
 ## The steps
 
@@ -75,6 +77,24 @@ Skip this in `--local` mode.
 
 In PR modes, save `gh pr view <n> --repo <owner>/<name> --json title,body,files,additions,deletions,baseRefName,baseRefOid,headRefName,headRefOid,number` for recording and pin its IDs. Run PR guard `prepare` before routing, then the [mode pre-flights](#the-pre-flights) with quoted branch arguments. For a chat-only review run the guard with `read-only` and use the pinned capture, skipping checkout pre-flights if already explicitly chosen. Save `gh pr diff <n> --repo <owner>/<name>` to an absolute file in a fresh private temp directory for this run. On failure or empty output, discard the file and stop. In chat-only mode use the capture's `raw.diff`. Guard `dispatch` must pass after capture and before the bot wait or pending status. In editable PR mode [initialize the round](recording.md#save-the-run-decisions) before starting the bot wait or posting pending. Post pending only in editable PR mode on the pinned head. If the editable run stops after pending, post failure when possible per [status rules](status.md).
 
+### The bot wait and the PR's comments
+
+In every PR mode, wait for the bot's review of the current head, rather than
+judging whether one is coming: a new PR has no review yet. Never hand-write a poll
+loop:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/await-pr-review.sh" --pr <n> --repo <owner>/<name> --grace 30 --commit <headRefOid> || true
+```
+
+Add `--timeout 1200` under `--non-interactive`. Reconcile `landed`; record
+`not-requested` as skipped and `timeout` as timed out. The last two exit nonzero, so
+keep `|| true`. After the wait, read both of these. The first leaves out inline
+comments:
+
+- `gh pr view <n> --repo <owner>/<name> --json reviews,comments`
+- `gh api repos/<owner>/<name>/pulls/<n>/comments`
+
 ### Step 4: resolve the reviewers
 
 Run step 1's call again, adding `--non-interactive` before its `--` when `coreview-config-dir.sh` exited `1` or the read-only fallback met `config: absent`. Then [step 5](#step-5-start-the-reviewers) says which of the `reviewers` run.
@@ -92,7 +112,7 @@ Run step 1's call again, adding `--non-interactive` before its `--` when `corevi
 - **Pick them.** No reviewers (`--remote`, or `config: empty`) → continue Claude-only. `select: first-available` (cheap-single) → take the first available one in list order and skip the others: on a host-managed route that is `co-review-route.py select`'s `selected` ([routes](routes.md)), otherwise the CLI detection below. Run the ones that are available and pass their gates, confirming each unapproved `custom` one first, and note which will run.
 - **Start them in parallel.** Save the [reviewer plan](recording.md#reviewer-completion) first, and read each [playbook](../reviewers/). Host-managed launches follow [routes](routes.md) and skip Grok. Dispatch CLI reviewers only on `GATE: pass`, except agy, which uses its [roster check and approved fallback](../reviewers/agy.md); record the returned actual model for a classified `ran`. Build the input once, then render one `command` per built-in reviewer with its route. A custom command needs approval, including preapproval under `--non-interactive`.
 - **In PR modes,** pass step 3's saved diff to `input --raw <RAW>`, and re-run guard `dispatch` after the input and the gates, immediately before starting reviewers. Stop on failure.
-- Join the dispatches through their hosts before classifying, and follow [recording](recording.md#reviewer-completion) for dispositions, timeouts and blind labels.
+- Continue at `SKILL.md` step 6. After its step 7, [finish the reviews](#finish-the-reviews).
 
 **Choose the dispatch route before detection.** When the host launches reviewers, select them per [the active route](routes.md) in every mode, including first-time discovery and `cheap-single`. PATH, CLI auth and command probes below apply only to CLI dispatch and its `cli` list.
 
@@ -140,6 +160,16 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py" command <reviewer> 
 - **`conventions.status`** `attached` with a `note` (an older install ships one file) → carry the `note` onto section 1's reviewer line. `absent` → record `conventions ➖ not attached — <note>` on section 1's reviewer line. `misconfigured` (`AGENT_GUIDANCE_DIR` names no plugin root) → interactively, stop and show the `note` before dispatching; under `--non-interactive`, dispatch and record `conventions ➖ not attached — AGENT_GUIDANCE_DIR is set but is not a plugin root`.
 - **`command`** renders built-ins only. For CLI agy, render unsandboxed with `--json` and use its `command`. Other CLI reviewers print the shell line directly. Run the line **as printed**, in one Bash call, unsandboxed and backgrounded (`run_in_background: true`). Each reviewer's tail is its playbook's exact-match allow-rule byte for byte, so an edited line is denied, silently under `--non-interactive`. The line stamps `$HOME/.claude/co-review-input/<reviewer>.<run_id>.time` and captures to `<reviewer>.<run_id>.out` beside it. `<NEUTRAL>` and the fixed `<INPUT>` come from one coherent rule of the operator's own `~/.claude/settings.json`, never a git checkout, else the script's defaults. `agy` and `grok` copy the input to that fixed path under `coreview-input-lock.py`; when another run holds it past ten minutes, the lock prints `coreview-input-lock: … skip this reviewer` on the call's stderr and the reviewer never starts. On a host route it prints JSON saying who launches it ([`references/routes.md`](routes.md)), and exit `3` skips host-managed `grok` or CLI agy when no roster-checked model can be selected. Exit `2` refuses `book`, custom agents, unsafe values and conflicting rules.
 - After custom command approval, run `date +%s > "<T>"; (`, then the exact approved bytes on their own lines, then `) > "<O>" 2>&1 < "<input>"; date +%s >> "<T>"` on a fresh line, in one Bash call. Classify `<T>` and `<O>` (`<name>.<run_id>.time` and `.out`).
+
+### Finish the reviews
+
+This is the part of `SKILL.md` step 8 that `co-review-round.py collect` does for the
+rounds `prepare` starts. Join the dispatches through their hosts. Save each hosted
+reply with [`save-reply`](routes.md#saving-a-hosted-reply), then classify and record
+every reviewer, the bot and your own review, and run the completion gate, as
+[recording](recording.md#reviewer-completion) says. Assign the
+[blind labels](recording.md#save-the-run-decisions), and continue step 8 from **Spawn
+it**, building the packet yourself.
 
 ### The config folder
 

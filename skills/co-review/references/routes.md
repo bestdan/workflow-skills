@@ -122,7 +122,9 @@ co-review-child: run=<run_id> reviewer=<name> attempt=1
 Tell the child to put every finding and the verdict in one final message. Only its last
 message is copied, so findings in an earlier one are lost.
 
-Once the host says the child has finished, copy its reply with this, not by hand:
+Once the host says the child has finished, give its ID to `collect` as `--finished
+<name>=<child id>`, which copies the reply itself. On the written steps, copy it with
+this, not by hand:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run_id> --child <child id> --reviewer <name> [--attempt <n>]

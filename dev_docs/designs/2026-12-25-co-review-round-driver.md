@@ -123,11 +123,10 @@ agent or a written step decides. An error the agent can fix and retry is not a
 **The bot wait moves into `collect`**, so it runs beside the reviews. `launch`
 puts the awaited bot in the saved plan, because the recorder refuses a reviewer
 the plan does not name, and `collect` records it as ran, skipped or timed out.
-`collect` also saves the wait's original deadline, because `await-pr-review.sh`
-restarts its clock on each call. The agent joins or cancels each reviewer
+`prepare` saves the wait's deadline as it finishes, 15 minutes away or 20
+unattended, because `await-pr-review.sh` restarts its clock on each call. The agent joins or cancels each reviewer
 through its host before it reports an outcome: files alone do not show that a
-reviewer has ended. Until PR 5 the wait stays a written step where it is today,
-and PRs 2 to 4 must not drop it.
+reviewer has ended.
 
 **The owner approves publication before `close`.** In an attended default round
 the agent gives its recommendation and asks, with or without a fix commit. If
@@ -189,6 +188,17 @@ the user is there, a dirty or moved one. A hosted launch's opening stamp comes b
 the launch, so `--rejected` and `--failed` remove it, and are refused once the reviewer
 has output. A rerun after `launch` finished checks the live PR only while something is
 left to start.
+
+**What PR 5 settled.** `collect` remembers its answers as `launch` does, and records
+each reviewer that is ready even when another is not. An outcome on record cannot
+change, and no answer can once the labels exist, because the recorder never changes a
+label. One call waits at most eight minutes for the bot, then returns `again`. Labels
+are shuffled, so a letter does not hint at a source. Everyone else who commented on
+the PR, other bots included, gets a label the recorder counts as a human's, and so do
+the awaited bot's reviews of earlier commits: neither is a reviewer of this round. The
+packet quotes every source line by line, so a comment cannot pass for another section.
+It names the saved diff rather than holding it. `--prereqs-ready-at` is not recorded:
+the bot wait now overlaps the reviews, and `collect` sees only when both have ended.
 
 The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
 then. If the session is lost before that, the agent finds the

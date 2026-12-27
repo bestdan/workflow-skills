@@ -40,7 +40,8 @@ No rubric file and no conventions are attached: the agent file carries its own o
 If the harness has no such agent type (a claude.ai zip ships no `agents/`), skip `book` and log
 `agent type unavailable`. Do not fall back to a general-purpose agent with no Book procedure.
 
-Time it as a host-managed child per
+Once it ends, give `collect` its agent ID: `--finished book=<agent id>`. The rest of this
+section is that work by hand, for the written steps. Time it as a host-managed child per
 [recording.md](../references/recording.md#timing-every-reviewer): write
 `date +%s > "$HOME/.claude/co-review-input/book.<run_id>.time"` before the launch and append a
 second stamp when it returns. Under `--non-interactive`, stop waiting at the 15-minute bound,
@@ -55,7 +56,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-gate.py" classify book 
 ```
 
 `ran` sends the findings to the reconciler like any reviewer's. The `Rules read:` line is
-coverage, not a finding: carry it onto the reviewer line (`book ✅ 4 findings · rules: ruby,
+coverage, not a finding: carry it (`collect`'s `rules_read`) onto the reviewer line (`book ✅ 4 findings · rules: ruby,
 general/naming`) and leave it out of the reconciler's input. In the run record, map it as
 `{"name": "book", "kind": "agent", "context": "repo"}`.
 
