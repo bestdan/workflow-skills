@@ -450,6 +450,40 @@ A default round led by Claude Code, with the same copy on the same PR, also reac
 `close`, with three CLI reviewers, a fix commit and a push (run
 `2026-12-27T21-47-30Z-48f9`).
 
+### The third Codex-led round
+
+**An ordinary co-review request took a Codex lead with no T3 through a default round to
+`close`, with a fix commit and a push.** On 2026-12-27 `codex exec` leads (codex-cli 0.180.0,
+their normal approval and sandbox settings, no T3 variables) ran the issue #2248 branch's
+copy of the skill on the throwaway
+[PR #2249](https://github.com/bestdan/workflow-skills/pull/2249). The requests named the
+skill's path, because the installed copy is an older release, and said nothing about the
+driver.
+
+| Mode                | Run                         | How far it got                                                                                                                                                                                             |
+| ------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Default             | `2026-12-27T23-12-26Z-02de` | `close`. Native `agy`, `copilot` and reconciler children, seven fixes in one commit, and `push`. The user answered three questions: a stand-in model for `agy`, one for `copilot`, and approval to publish |
+| `--non-interactive` | `2026-12-27T23-25-35Z-3c0c` | `close`, on the fix commit, with status `success`. `agy` and `copilot` were skipped, because Codex does not serve their models and nobody could approve another                                            |
+| Chat-only           | `2026-12-27T23-27-46Z-77b5` | Its end, the report at step 9                                                                                                                                                                              |
+| `--post`            | `2026-12-27T23-25-24Z-d3ed` | `close --declined`. The user was shown the review and declined it, so nothing was posted                                                                                                                   |
+| `--local`           | `2026-12-27T23-28-29Z-59bc` | `close`, with two fixes left uncommitted                                                                                                                                                                   |
+
+**The repo-access line ran as printed** in the unattended, chat-only and `--local` rounds, and
+the run's saved state says `context: repo`. codex opened no file in any of them. In the first
+round it did not run: the owner's own Codex instructions name a wrapper for the codex reviewer,
+and the lead used that instead. The wrapper gives codex only the diff, and the round recorded
+that. `routes.md` now says to run an entry with `repo_access` as printed.
+
+An earlier chat-only round, `2026-12-27T23-25-26Z-5fdc`, stopped before `record`. Its request
+said to change nothing, and the lead took the ledger to be covered by that.
+
+A default round led by Claude Code, with the same copy on the same PR, also reached `close`,
+with three CLI reviewers, a fix commit and a push (run `2026-12-27T23-33-27Z-0aae`).
+
+Not run under a Codex lead: `--github-actions`, which needs a PR that GitHub Actions opened;
+posting a `--post` review; the request to repeat a missing marker; and a new session taking
+over a lost round. The last two have unit tests with hand-written session files.
+
 ### Binding a Codex sub-agent
 
 **Decided by the owner on 2026-12-27: a Codex lead may use its own sub-agents, and the

@@ -76,7 +76,7 @@ task as `co-review unavailable` instead.
 
 `prepare` answers with `mode: read-only`. `files` holds the PR's files at the pinned head,
 and `capture` the folder with `capture.json`, which lists links and other skipped paths.
-The round ends after `record`.
+The round ends with the report at step 9 of `SKILL.md`.
 
 - Read the PR's files, project conventions included, only from `files`. The checkout is
   not at the PR's head.
