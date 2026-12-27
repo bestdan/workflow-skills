@@ -71,9 +71,9 @@ claims one specific issue.
 Wherever this command or a handler file says "do the work", first apply
 `${CLAUDE_PLUGIN_ROOT}/skills/select-coder/when-to-route.md`: a task above 2
 points goes to a routed coder, and every PR body carries a `Coder:` line that is
-checked before hand-off. `--remote` sessions are exempt: their VM has no plugin to
-route or check with, so their brief has them write the code and put
-`Coder: in place (unreachable)` in the PR body.
+checked before hand-off. `--remote` sessions are exempt: each runs a
+self-contained brief that does not route, so the brief has them write the code and
+put `Coder: in place (unreachable)` in the PR body.
 
 ### Claim / execute split (`--claim-only`, `--no-claim`)
 
@@ -944,7 +944,8 @@ step 5's self-check stops each session loudly on its own issue.
    (`/task-config` gitignores `dev_docs/tasks/`), and the handler's **prose** files
    are plugin files the prompt should carry rather than cite. Inline the issue
    number, the claim+execute instructions themselves (**not** a pointer to
-   `gh-issue-claim.md` or `claim-lock.md`), and the already-resolved **non-secret**
+   `gh-issue-claim.md` or `claim-lock.md`), the PR body's
+   `Coder: in place (unreachable)` line, and the already-resolved **non-secret**
    gh-issue config the single-issue flow needs: `gh-issue.repo` if set, the base
    branch, and `branch_prefix`. **Not `wip_limit`** — the dispatcher discharged
    that gate, so a session handed a limit is being invited to run a check it

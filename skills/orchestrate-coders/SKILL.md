@@ -156,9 +156,11 @@ not content failures.
 
 1. **Parse invocation** — coder spec(s), `-n`, `--plan`, task description.
 
-2. **Resolve coders** per the config flow above. For each resolved CLI backend,
-   verify it's actually runnable (`command -v`); a missing coder is reported
-   and skipped, and if **no** coder remains, fall back to `opus` and say so.
+2. **Resolve coders** per the config flow above, then verify each external
+   coder is runnable. On the T3 route that means a provider with
+   `canRunChildTask: true` ([`backends/t3.md`](backends/t3.md)); otherwise
+   `command -v` finds its CLI. One with neither is reported and skipped, and if
+   **no** coder remains, fall back to `opus` and say so.
    "Not registered as an Agent-tool subagent" is not a reason to skip a CLI
    backend. For network-bound CLIs, request the required Bash sandbox escape at
    dispatch time; a sandbox/network denial is an environmental dispatch issue,
