@@ -145,7 +145,9 @@ item 3: the zip has no recorder.
    with a temp path outside the worktree. Spawn one fresh read-only sub-agent that
    inherits none of this conversation. Give it the packet, the diff, the text of
    [`co-review-reconciler`](../../../agents/co-review-reconciler.md) and step 8's judging
-   rules, and ask for only the JSON array. Put
+   rules, and ask for only the JSON array. The claude.ai zip ships no `agents/`: there,
+   leave that text out, and tell the sub-agent to change no file, stage nothing and run no
+   command that writes. Put
    `co-review-child: run=<run_id> role=reconciler attempt=1` alone on a line in its
    prompt. A relaunch raises `attempt`.
 2. **When it returns,** run the guard's `verify` with the same path. Exit 1 means drift:

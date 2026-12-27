@@ -1067,8 +1067,9 @@ def edited_since(state: Dict[str, Any]) -> List[str]:
 def answer_config(args: argparse.Namespace, config: Optional[Path]) -> Dict[str, Any]:
     """Settle a missing reviewer config with the owner's answer, or ask for it."""
     if config is None:
-        # There is no main checkout to save an answer in, so take the defaults. The
-        # owner is still here, and a --post round must still ask them.
+        # There is no main checkout to save an answer in, so take the defaults. Only an
+        # attended run gets here, as the resolver asks nothing under --non-interactive.
+        # So the owner is still here, and a --post round must still ask them.
         resolved = resolve_args(None, args.argv, attended=False)
         resolved["interactive"] = True
         return resolved
