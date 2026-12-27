@@ -425,7 +425,8 @@ only. Issue
 [#2241](https://github.com/bestdan/workflow-skills/issues/2241) builds this. Until then a
 native child is still refused.
 
-For a Codex lead, `launch` and `collect` print three more things for each native child:
+For a Codex lead, `launch` and `collect` print three more things for each native child they
+tell the lead to start:
 
 - **The task name**: the reviewer or role, the attempt, and the first 12 hex digits of the
   SHA-256 of the marker line, such as `agy_1_4b68770ab4a3`. The reviewer or role is
@@ -469,7 +470,8 @@ deceive the driver.
   stopped without completing its turn, a marker line that is there but wrong, and a second
   reply without one. Codex refuses a name already used in that session, so the same attempt
   cannot be launched twice.
-- If the relaunched child is refused too, the reviewer is recorded as failed. For the
+- The first two steps apply to the relaunched child as well. If it then reaches a refusal
+  that would call for another launch, the reviewer is recorded as failed. For the
   reconciler, the review is incomplete, as step 8 of `SKILL.md` says.
 
 A new session that picks up a lost round cannot take native children the earlier lead
