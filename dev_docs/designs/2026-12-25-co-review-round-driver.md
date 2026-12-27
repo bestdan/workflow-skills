@@ -400,9 +400,9 @@ There are two causes:
   (issue [#2240](https://github.com/bestdan/workflow-skills/issues/2240)). Codex saves the
   message given to `spawn_agent` encrypted, in the lead's file and in the child's. The
   child's file does name the lead's session and the child's task name in plain text. The
-  [binding below](#binding-a-codex-sub-agent) uses them.
+  [binding below](#binding-a-codex-sub-agent) uses them, which settles that issue.
 - **The driver has no reader for these children**
-  (issue [#2241](https://github.com/bestdan/workflow-skills/issues/2241), after issue #2240). It
+  (issue [#2241](https://github.com/bestdan/workflow-skills/issues/2241)). It
   rejects the ID `spawn_agent` returns, such as `/root/reconciler`. The reply itself is in
   the child's session file as plain text.
 
@@ -419,14 +419,18 @@ driver.
 **Decided by the owner on 2026-12-27: a Codex lead may use its own sub-agents, and the
 driver binds each one by its name and by a marker line repeated in its reply.** Requiring
 T3 children would have needed no new reader, but the owner runs Codex where there is no T3.
-Nothing here may depend on T3, including the way out of a refusal. Issue
+Nothing here may depend on T3, including the way out of a refusal. T3 children stay allowed
+under a Codex lead and keep the launch-prompt check. The rules below are for native children
+only. Issue
 [#2241](https://github.com/bestdan/workflow-skills/issues/2241) builds this. Until then a
 native child is still refused.
 
-For a Codex lead, `launch` and `collect` print three more things for each child:
+For a Codex lead, `launch` and `collect` print three more things for each native child:
 
 - **The task name**: the reviewer or role, the attempt, and the first 12 hex digits of the
-  SHA-256 of the marker line, such as `agy_1_4b68770ab4a3`. The digest carries the run ID.
+  SHA-256 of the marker line, such as `agy_1_4b68770ab4a3`. The reviewer or role is
+  lowercased, and each character outside `[a-z0-9_]` becomes `_`. The digest is taken from
+  the unchanged marker line, so it carries the run ID.
   It also keeps two reviewers apart when their names differ only in characters that a task
   name cannot hold.
 - **`fork_turns` set to `none`**. The default is `all`, which gives the child the lead's
@@ -455,11 +459,18 @@ deceive the driver.
 **After a refusal**, the lead stays in Codex:
 
 - When only the marker line is missing, it asks the same child to send its whole final
-  message again, starting with that line.
-- Otherwise it launches the child again as the next attempt. Codex refuses a name already
+  message again, starting with the marker line from its own launch prompt. That request, and
+  the `next` text the driver prints for it, must not quote the marker or name its reviewer,
+  role or attempt. A child with the wrong prompt could copy it and pass check 5.
+- Otherwise, including when the marker line is there but wrong, it launches the child again
+  as the next attempt. Codex refuses a name already
   used in that session, so the same attempt cannot be launched twice.
 - If that fails too, the reviewer is recorded as failed. For the reconciler, the review is
   incomplete, as step 8 of `SKILL.md` says.
+
+A new session that picks up a lost round cannot take native children the earlier lead
+started, because check 1 ties them to that lead. It launches them again as the next attempt.
+Resuming the original lead keeps its session ID, so its children are still accepted.
 
 **Evidence.** On 2026-12-27, with codex-cli 0.180.0, a throwaway read-only script made
 checks 1 and 2 and reported the rest. Three leads ran it: two under `codex exec` and one in
