@@ -70,12 +70,13 @@ After calling again, dispatch only what was not already dispatched.
 
 ## Codex's own sub-agents
 
-A Codex lead follows the [written steps](written-steps.md) unless the user asks for a round
-on the driver. This section is for that round. The lead passes `--route codex`, with a
-snapshot of what `list_agent_models` returned as `--catalog`, or `--no-catalog`. `launch`
-and `collect` then give each child a `task_name`, `fork_turns` and `prompt`, and a `model`
-when one was chosen. Pass them to `spawn_agent` unchanged, with `prompt` as the message: the driver takes the reply only from a child with that name, and one whose
-final message starts with the marker line in its prompt. The child's ID is the path that
+A Codex lead follows the [written steps](written-steps.md) unless the user asks for a
+round on the driver. This section is for that round. The lead passes `--route codex`, with
+a snapshot of what `list_agent_models` returned as `--catalog`, or `--no-catalog`.
+`launch` and `collect` then give each child a `task_name`, `fork_turns` and `prompt`, and
+a `model` when one was chosen. Pass them to `spawn_agent` unchanged, with `prompt` as the
+message: the driver takes the reply only from a child with that name, and one whose final
+message starts with the marker line in its prompt. The child's ID is the path that
 `spawn_agent` returns. When `collect` or `record` refuses a child, its answer says what to
 do, and holds the next launch as `relaunch` when there is one.
 
