@@ -233,6 +233,7 @@ save-reply
   --child    the ID the host gave the child: a Claude sub-agent's agent ID, a T3
              child thread's ID, or the path Codex's `spawn_agent` returned.
   --attempt  which launch of that child this is, from 1.
+  --stopped  as for `record`.
   The child's launch prompt must hold its marker, alone on a line:
       co-review-child: run=<run id> reviewer=<name> attempt=<n>
       co-review-child: run=<run id> role=reconciler attempt=<n>
@@ -1630,14 +1631,16 @@ def codex_reply(
     names = [str(meta.get("agent_path")) for _, meta in children]
     expected = task_name(run_id, reviewer, attempt)
     given = child.rpartition("/")[2]
+    started = any(name.endswith(f"/{expected}") for name in names)
     if given != expected:
-        started = any(name.endswith(f"/{expected}") for name in names)
         earlier = [task_name(run_id, reviewer, n) for n in range(1, attempt)]
         raise Unbound(
             f"{child} is not named {expected}",
             "id" if started or given in earlier else "relaunch",
         )
     found = [pair for pair, name in zip(children, names) if name == child]
+    if not found and started:
+        raise Unbound(f"{child} is not the whole path of the child it names", "id")
     if len(found) != 1:
         raise Unbound(f"this Codex session has {len(found)} files for {child}")
     path, meta = found[0]
@@ -1675,8 +1678,15 @@ def codex_reply(
     )
 
 
-def unbound_step(run_id: str, reviewer: Optional[str], attempt: int, step: str) -> str:
-    """What the lead does next, for a refusal that needs no other launch."""
+def unbound_step(
+    run_id: str,
+    reviewer: Optional[str],
+    attempt: int,
+    step: str,
+    by_hand: bool = False,
+) -> str:
+    """What the lead does next, for a refusal that needs no other launch. `by_hand` is
+    `save-reply`, which names its one child in other flags."""
     if step == "ask":
         # It must not quote the marker, or say whose it is: a child with another's
         # prompt could then copy it.
@@ -1686,7 +1696,7 @@ def unbound_step(run_id: str, reviewer: Optional[str], attempt: int, step: str) 
             'prompt." When it has finished, run the same command again.'
         )
     if step == "wait":
-        flag = f"--stopped {reviewer}" if reviewer else "--stopped"
+        flag = f"--stopped {reviewer}" if reviewer and not by_hand else "--stopped"
         return (
             "Wait for it with `wait_agent`, then run the same command again. If "
             f"`list_agents` does not show it as running, add: {flag}"
@@ -1701,7 +1711,8 @@ def unbound_step(run_id: str, reviewer: Optional[str], attempt: int, step: str) 
         "Run this from the Codex session that started the child. If this is that "
         "session, its children cannot be read, and "
         + (
-            f"the review has failed: give --failed {reviewer}=unreadable."
+            "the review has failed"
+            + ("." if by_hand else f": give --failed {reviewer}=unreadable.")
             if reviewer
             else "the review is incomplete: end the round as step 8 of SKILL.md says."
         )
@@ -1932,7 +1943,9 @@ def copy_reply(
 
 def save_reply(args: argparse.Namespace) -> NoReturn:
     try:
-        path, _ = copy_reply(args.run, args.child, args.attempt, args.reviewer)
+        path, _ = copy_reply(
+            args.run, args.child, args.attempt, args.reviewer, args.stopped
+        )
     except record.InputError as exc:
         stop(str(exc), "Check the run ID, or the file it names.")
     except Unbound as exc:
@@ -1940,7 +1953,7 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
         whose = (args.run, args.reviewer)
         step = ""
         if exc.step != "relaunch":
-            step = unbound_step(*whose, args.attempt, exc.step)
+            step = unbound_step(*whose, args.attempt, exc.step, by_hand=True)
         if exc.step in ("ask", "relaunch"):
             step += " If it has been asked before, launch" if step else "Launch"
             step += " the child again as its next attempt"
@@ -4947,6 +4960,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
     who.add_argument("--reviewer", help="the hosted reviewer's config name")
     who.add_argument("--reconciler", action="store_true")
     p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--stopped", action="store_true", help="Codex shows it stopped")
     args = parser.parse_args(own)
     if rest and args.phase != "prepare":
         parser.error(f"{args.phase} takes no /co-review arguments")
@@ -4978,8 +4992,10 @@ def parse(argv: List[str]) -> argparse.Namespace:
             parser.error("--started and --ended go together")
         if args.started is not None and args.ended < args.started:
             parser.error("--ended is before --started")
-        settled = [name for name, _ in args.finished + args.failed] + args.timed_out
-        if len(set(settled)) != len(settled) or set(settled) & set(args.stopped):
+        # A stopped child can be named with its ID, so those two go together.
+        ended = [name for name, _ in args.failed] + args.timed_out
+        settled = [name for name, _ in args.finished] + ended
+        if len(set(settled)) != len(settled) or set(ended) & set(args.stopped):
             parser.error("give each reviewer one outcome")
     if args.phase == "abort" and not args.reason.strip():
         parser.error("--reason must say why")

@@ -516,6 +516,8 @@ deceive the driver.
 A new session that picks up a lost round cannot take native children the earlier lead
 started, because check 1 ties them to that lead. It launches them again as the next attempt.
 The attempt number goes up, but this does not use the one relaunch allowed after a refusal.
+It does not give another either: each reviewer, and the reconciler, gets one such relaunch per
+round, whichever session leads.
 Resuming the original lead keeps its session ID, so its children are still accepted.
 
 **Evidence.** On 2026-12-27, with codex-cli 0.180.0, a throwaway read-only script made

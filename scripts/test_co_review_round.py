@@ -1363,8 +1363,22 @@ class CollectTests(CollectCase):
         entry = self.begin_native()
         child = self.native(entry["task_name"], self.turn(end=None))
         self.collect("again", "--finished", f"codex={child}")
-        reply = self.collect("again", "--stopped", "codex")
+        # As `next` words it: the same command, with the flag added.
+        reply = self.collect(
+            "again", "--finished", f"codex={child}", "--stopped", "codex"
+        )
         self.assertEqual([spec["attempt"] for spec in reply["relaunch"]], [2])
+
+    def test_a_shortened_path_costs_no_attempt(self):
+        entry = self.begin_native()
+        child = self.native(
+            entry["task_name"],
+            self.turn(f"{self.marker_in(entry)}\nREVIEW_COMPLETE: PASS"),
+        )
+        short = f"codex=/{entry['task_name']}"
+        self.assertNotIn("relaunch", self.collect("again", "--finished", short))
+        reply = self.collect("ok", "--finished", f"codex={child}")
+        self.assertEqual(reply["reviewers"]["codex"]["disposition"], "ran")
 
     def test_another_sessions_relaunch_does_not_count(self):
         entry = self.begin_native()
@@ -1377,6 +1391,13 @@ class CollectTests(CollectCase):
         child = self.native(name, self.turn(end="turn_aborted"))
         reply = self.collect("again", "--finished", f"codex={child}")
         self.assertEqual(reply["relaunch"][0]["attempt"], 3)
+        # A third session gets another attempt, but no second relaunch.
+        self.codex("a-third-lead")
+        spec = self.launches()[0]["codex"]
+        self.assertEqual(spec["attempt"], 3)
+        child = self.native(spec["task_name"], self.turn(end="turn_aborted"))
+        reply = self.collect("ok", "--finished", f"codex={child}")
+        self.assertEqual(reply["reviewers"]["codex"]["disposition"], "failed")
 
     def test_a_saved_reply_counts_when_its_stamp_was_refused(self):
         self.begin(["book"])
@@ -3266,6 +3287,9 @@ class SaveReplyTests(RoundCase):
         marker = f"co-review-child: run={RUN} reviewer=agy attempt=1"
         done = self.turn(f"{marker}\nOne.")
         argv = ("--reviewer", "agy")
+        self.native(name, done, self.turn(number=2, end=None))
+        reason = self.save("again", *argv, "--stopped", child=first)
+        self.assertIn("stopped before", reason)
         for second, why in (
             (self.turn(number=2, end=None), "not finished"),
             (self.turn(number=2, end="turn_aborted"), "stopped"),

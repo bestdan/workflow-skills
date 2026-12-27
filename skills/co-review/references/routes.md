@@ -10,7 +10,8 @@ a catalog. Its telemetry and upload checks apply to the local CLI.
 
 On a host-managed route, use that host's catalog and launcher. For T3, use the
 [child-task registry and dispatch instructions](../../../scripts/agent-host-t3.md).
-A Codex lead without T3 can start its own sub-agents: see [below](#codexs-own-sub-agents).
+A Codex lead without T3 can start its own sub-agents. If the user asked for a round on the
+driver, see [below](#codexs-own-sub-agents).
 Other hosts can supply a snapshot of their selected provider directly:
 
 ```json
@@ -69,9 +70,10 @@ After calling again, dispatch only what was not already dispatched.
 
 ## Codex's own sub-agents
 
-A Codex lead that runs the round on the driver passes `--route codex`, with a snapshot of
-what `list_agent_models` returned as `--catalog`, or `--no-catalog`. `launch` and `collect`
-then give each child a `task_name`, `fork_turns` and `prompt`. Pass them to `spawn_agent`
+A Codex lead follows the [written steps](written-steps.md) unless the user asks for a round
+on the driver. This section is for that round. The lead passes `--route codex`, with a
+snapshot of what `list_agent_models` returned as `--catalog`, or `--no-catalog`. `launch`
+and `collect` then give each child a `task_name`, `fork_turns` and `prompt`. Pass them to `spawn_agent`
 unchanged: the driver takes the reply only from a child with that name, and one whose
 final message starts with the marker line in its prompt. The child's ID is the path that
 `spawn_agent` returns. When `collect` or `record` refuses a child, its answer says what to
