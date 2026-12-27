@@ -472,7 +472,8 @@ driver.
 the run's saved state says `context: repo`. codex opened no file in any of them. In the first
 round it did not run: the owner's own Codex instructions name a wrapper for the codex reviewer,
 and the lead used that instead. The wrapper gives codex only the diff, and the round recorded
-that. `routes.md` now says to run an entry with `repo_access` as printed.
+that. `routes.md` now says to run an entry with `repo_access` as printed, and to tell the user when
+their own instructions require a wrapper.
 
 An earlier chat-only round, `2026-12-27T23-25-26Z-5fdc`, stopped before `record`. Its request
 said to change nothing, and the lead took the ledger to be covered by that.

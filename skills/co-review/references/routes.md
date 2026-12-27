@@ -43,17 +43,19 @@ A Codex lead runs every mode on the driver, with no T3 needed. What differs:
   returned as `--catalog`, or `--no-catalog`. In a T3 thread that launches T3 children,
   pass `--route t3` as any other lead does. `book` is skipped, because Codex has no such
   agent type.
-- **Children:** `launch` and `collect` give each child a `task_name`, `fork_turns` and
-  `prompt`, and a `model` when one was chosen. Pass them to `spawn_agent` unchanged, with
-  `prompt` as the message: the driver takes the reply only from a child with that name,
+- **Children:** a child that `launch` or `collect` gives a `task_name` also has
+  `fork_turns`, a `prompt`, and a `model` when one was chosen. The reconciler is one on
+  every route. Reviewers on `--route t3` have no `task_name`: launch those through T3, and
+  their IDs are the T3 threads'. Pass the rest to `spawn_agent` unchanged, with `prompt`
+  as the message: the driver takes the reply only from a child with that name,
   and one whose final message starts with the marker line in its prompt. The child's ID
   is the path that `spawn_agent` returns. When `collect` or `record` refuses a child, its
   answer says what to do, and holds the next launch as `relaunch` when there is one.
 - **A `cli` entry:** start its `command` as printed, leave it running while you write
   your own review, and wait for that command to exit before `collect`. When the entry has
-  `repo_access`, never swap in a wrapper that runs codex another way, even one that your
-  own instructions name: codex would then read only the diff. If the printed line is
-  refused, run the entry's `if_refused`.
+  `repo_access`, run the printed line and no wrapper: a wrapper gives codex only the diff.
+  If your own instructions require the wrapper, use it, and tell the user it cost the repo
+  access. If the printed line is refused, run the entry's `if_refused`.
 
 ## Codex with repo access
 
