@@ -910,8 +910,11 @@ def abort(args: argparse.Namespace) -> NoReturn:
     )
 
 
-def find_round(given: str) -> str:
-    """The one unfinished round for a PR. Answers for itself when there is no such."""
+def find_round(given: str) -> Tuple[str, Dict[str, Any]]:
+    """The one unfinished round for a PR, and any from other plugin versions.
+
+    Answers for itself when there is no such round.
+    """
     url = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", given)
     number = url[2] if url else given
     # The checkout's own remotes, so that this phase never needs the network.
@@ -934,9 +937,9 @@ def find_round(given: str) -> str:
         # Another version cannot go on with a round, and before `close` existed a
         # finished round left no mark, so these are not offered.
         (found if meta["co_review_version"] == version else older).append(state)
-    if len(found) == 1:
-        return str(found[0]["run_id"])
     others = {"other_versions": [state["run_id"] for state in older]} if older else {}
+    if len(found) == 1:
+        return str(found[0]["run_id"]), others
     if not found:
         raise Done(
             "ok",
@@ -969,10 +972,12 @@ def find_round(given: str) -> str:
 
 
 def next_step(args: argparse.Namespace) -> NoReturn:
+    others: Dict[str, Any] = {}
     if args.pr:
-        args.run = find_round(args.pr)
+        args.run, others = find_round(args.pr)
     state = saved_round(args.run)
     fields = {"run_id": args.run, "outcome": state["outcome"], "url": state["url"]}
+    fields.update(others)
     if state["outcome"] in CLOSED:
         raise Done("ok", **fields, next="Nothing. A new round needs `prepare`.")
     if state["outcome"] == "aborted":
@@ -1471,8 +1476,10 @@ def dirt() -> str:
         said += (
             (f"Untracked and empty: {', '.join(empty)}. " if empty else "")
             + "A sandboxed command puts empty files such as .bashrc and .mcp.json in the "
-            "checkout while it runs. Wait until every sandboxed command has ended, and "
-            "they go. Never stage or delete them. "
+            "checkout while it runs. Wait until every sandboxed command has ended, those "
+            "in the background too. Never stage or delete the files before that. One that "
+            "is still there then is real: ask the user about it, or report it and abort "
+            "the round when nobody is there. "
         )
     return said
 
@@ -2145,8 +2152,12 @@ def answer_launch(run_id: str, plan: Dict[str, Any]) -> NoReturn:
                 {
                     **{k: v for k, v in entry.items() if k not in hidden},
                     "started": True,
-                    "next": "It has started. Join it through its host or its "
-                    "background task, and do not launch it again.",
+                    "next": "It has started. Join its background task, and do not launch "
+                    "it again."
+                    if entry["how"] == "cli"
+                    else "It was marked started. Join it through its host. If the host "
+                    "has no child for it, it never started: do not launch it now, and "
+                    f"give `collect` --failed {name}=never_launched.",
                 }
             )
     built = plan.get("input", {})
@@ -3177,7 +3188,9 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
     pr = require_grades(run_id, state)
     kept = state.get("close", {"decisions": None, "done": {}})
     fix = state.get("fix")
-    if args.declined and "stamp" in kept["done"]:
+    # Changed decisions empty `done`, and the PR still has the earlier evidence.
+    stamped_before = kept.get("stamped", False) or "stamp" in kept["done"]
+    if args.declined and stamped_before:
         again(
             "the evidence is already on the PR, so the round cannot be declined",
             f"Finish it: {command('close', '--run', run_id)}",
@@ -3195,7 +3208,7 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         else:
             decisions = kept["decisions"]
         if decisions != kept["decisions"]:
-            kept = {"decisions": decisions, "done": {}}
+            kept = {"decisions": decisions, "done": {}, "stamped": stamped_before}
     # Before the live head is checked, so a PR that merged goes to the recovery.
     line = command("close", "--run", run_id, *(["--declined"] if args.declined else []))
     if fix and landed(pr, fix, line):

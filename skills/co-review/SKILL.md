@@ -297,12 +297,12 @@ label is the only signal of how hard each finding is meant to land.
     - Don't bundle in unrelated cleanups.
     - Apply each fix with Edit/Write. Step 12 checks the changed files before any applied claim.
 
-11. **Wait for the user's answers** on the medium items step 9 left open; never wait on decided items alone. Before a later edit batch, run step 12's `fix-check`; if the user overturns a decided item before step 12 commits, revert its step-10 fix with Edit when it was decided yes, or apply it when it was decided no. Apply the open items they say yes to. Under `--non-interactive`, **skip every medium item**, as **Non-interactive mode** says.
+11. **Wait for the user's answers** on the medium items step 9 left open; never wait on decided items alone. If step 9's `fix_check` answered `edit: false`, mark their fixes and run it again before the first edit; before a later batch, run step 12's `fix-check`. If they overturn a decided item before step 12 commits, undo its fix, or apply it if it was a no. Apply the open items they say yes to. Under `--non-interactive`, **skip every medium item**, as **Non-interactive mode** says.
 
 12. **Commit and push the changes.** Once the fixes are applied and verified:
     - These commands are for a round `prepare` started. Run them unsandboxed, with no sandboxed command beside them, and do what `next` says. Other rounds [fix and finish by hand](references/written-steps.md#fix-and-finish).
     - After all approved fixes and before staging, run the driver's `fix-check --run <run_id> --with-edits`. Check its `changes` against the fix list. Apply or drop missing fixes and run it again. Withhold applied claims lacking evidence. Quote the evidence with the commit SHA in the summary.
-    - Stage only the files you changed as part of the review fixes — don't sweep in unrelated work that was already in the working tree.
+    - Stage only the files you changed for the fixes, and no work that was already there.
     - Make one commit, with a concise message summarizing the items addressed (e.g., `Apply co-review fixes`). Then run the driver's `push --run <run_id>`, and the push command it prints, exactly as printed, under its normal approval.
     - If there are no committable changes (nothing was auto-fixed and the user approved nothing), skip the commit and push — but still print the **Next round** section below, with the fix commit recorded as `none — nothing was applied`.
     - Then summarize what changed, confirm the commit/push, and **fill the template's Next round section: recommend whether another round is warranted, and say why.** The fix commit is unreviewed code by construction — the reconciler is dispatched before the fixes exist and never grades a fix it wrote, so nothing in this round has looked at this round's output. The recommendation is a judgment, not a score — weigh these signals, roughly strongest first, and name the ones that decided it:

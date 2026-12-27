@@ -934,6 +934,8 @@ class HostLaunchTests(LaunchCase):
         after, skips = self.launches("--failed", "agy=provider_unavailable")
         self.assertIn("provider_unavailable", skips["agy"])
         self.assertTrue(after["codex"]["started"])
+        # A stamp can outlive a launch that was interrupted before it began.
+        self.assertIn("--failed codex=never_launched", after["codex"]["next"])
         Path(found["codex"]["output"]).write_text("review")
         self.launch("again", "--failed", "codex")
         self.assertEqual(self.recorded()[1]["agy"], "skipped")
@@ -1730,6 +1732,15 @@ class CloseTests(CloseCase):
         reply = self.phase("close", "again", *self.decide())
         self.assertIn("was declined", reply["reason"])
 
+    def test_changed_decisions_do_not_hide_published_evidence(self):
+        self.pushed()
+        self.world(fail_status=True)
+        self.phase("close", "again", *self.decide())
+        self.world(fail_stamp=True)
+        self.phase("close", "again", *self.decide(verification_open=1))
+        reply = self.phase("close", "again", "--declined")
+        self.assertIn("already on the PR", reply["reason"])
+
     def test_an_unattended_round_gets_no_shadow_landing(self):
         state = self.saved(self.run_id)
         state["args"]["interactive"] = False
@@ -1800,6 +1811,7 @@ class FixGuardTests(CloseCase):
                 self.assertIn("Untracked and empty: .bashrc. ", reply["next"])
                 self.assertIn("?? real.txt", reply["next"])
                 self.assertIn("Never stage or delete", reply["next"])
+                self.assertIn("is still there then is real", reply["next"])
         self.assertIsNone(self.outcome())
         (self.repo / ".bashrc").unlink()
         self.assertNotIn("sandbox", self.phase("push", "again")["next"])
@@ -1961,6 +1973,9 @@ class NextByPrTests(RoundCase):
         run = self.prepare("ok", "7")["run_id"]
         self.change(run, "meta.json", co_review_version="0.0.1")
         self.assertEqual(self.find("ok")["other_versions"], [run])
+        mine = self.prepare("ok", "7")["run_id"]
+        reply = self.find("ok")
+        self.assertEqual((reply["run_id"], reply["other_versions"]), (mine, [run]))
 
 
 class SaveReplyTests(RoundCase):
