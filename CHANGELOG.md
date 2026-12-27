@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.335.0] - 2026-12-27
+
+### Features
+
+- collect a round's reviews with one command [#2208] (#2227) (c6339c91)
+
 ## [2.334.0] - 2026-12-27
 
 ### Features
