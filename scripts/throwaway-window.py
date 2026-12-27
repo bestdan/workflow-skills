@@ -6,11 +6,13 @@ import sys
 
 def windows(values, size):
     """Every full window of `size` consecutive values."""
-    return [values[i : i + size] for i in range(len(values) - size)]
+    if size < 1:
+        raise ValueError("size must be at least 1")
+    return [values[i : i + size] for i in range(len(values) - size + 1)]
 
 
 def means(values, size):
-    return [sum(window) / len(values) for window in windows(values, size)]
+    return [sum(window) / len(window) for window in windows(values, size)]
 
 
 if __name__ == "__main__":
