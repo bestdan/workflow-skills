@@ -189,6 +189,7 @@ DEV_FILES=(
   scripts/co-review-round-counter.py
   scripts/eval-triage.py
   scripts/plan-graph.py
+  scripts/round-gaps.py
   scripts/task-scan.py
   scripts/tier-coverage.py
   scripts/validate.py
