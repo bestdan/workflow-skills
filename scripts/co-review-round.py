@@ -1454,6 +1454,9 @@ def build_input(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     if code != 0:
         return {"error": last_line(err) or f"coreview-dispatch.py exited {code}"}
     built = json.loads(out)
+    # `co-review-record-inputs.py finish` reads it for the evidence record.
+    saved = record.DEFAULT_DIR / f"{run_id}.reviewer-diff.json"
+    record.write_json(saved, {"omitted": built["omitted"]})
     kept = ("input", "reviewer_diff", "omitted", "conventions")
     return {key: built[key] for key in kept}
 

@@ -639,6 +639,9 @@ class LaunchTests(LaunchCase):
         )
         self.assertRegex(reply["complexity"][-1], "^COMPLEXITY: ")
         self.assertIn("+1", Path(reply["input"]).read_text())
+        folder = self.home / ".claude/co-review-input/record"
+        saved = json.loads((folder / f"{self.run_id}.reviewer-diff.json").read_text())
+        self.assertEqual(saved, {"omitted": reply["omitted"]})
         bot = "bot:copilot-pull-request-reviewer"
         self.assertEqual(
             self.recorded(),

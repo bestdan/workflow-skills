@@ -141,9 +141,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" finish \
   Pass `0` if all are closed. Pass `--post-release` for checks that need a
   release. The lander reports them separately.
 - Pass step 12's `another round` or `no further round` recommendation.
-- Save step 5's successful JSON output (with its `omitted` array) as
-  `<run_id>.reviewer-diff.json` beside the other saved decisions. Step 5's
-  `--out` file holds the diff text ([generated files](generated-files.md)).
+- `launch` has saved `<run_id>.reviewer-diff.json` beside the other decisions. On the
+  [written steps](written-steps.md), save step 5's successful JSON output (with its
+  `omitted` array) there yourself. Its `--out` file holds the diff text ([generated files](generated-files.md)).
 - Supply the pushed fix commit only when step 12 pushed it, with the
   [behavioural fix count](status.md#carrying-a-pass-to-the-fix-commit).
   The command checks the live PR head and previews the same carry rule the
