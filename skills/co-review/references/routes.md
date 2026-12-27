@@ -50,7 +50,10 @@ A Codex lead runs every mode on the driver, with no T3 needed. What differs:
   is the path that `spawn_agent` returns. When `collect` or `record` refuses a child, its
   answer says what to do, and holds the next launch as `relaunch` when there is one.
 - **A `cli` entry:** start its `command` as printed, leave it running while you write
-  your own review, and wait for that command to exit before `collect`.
+  your own review, and wait for that command to exit before `collect`. When the entry has
+  `repo_access`, never swap in a wrapper that runs codex another way, even one that your
+  own instructions name: codex would then read only the diff. If the printed line is
+  refused, run the entry's `if_refused`.
 
 ## Codex with repo access
 
