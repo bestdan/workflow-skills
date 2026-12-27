@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.342.0] - 2026-12-27
+
+### Features
+
+- let a Codex lead use its own sub-agents [#2241] (#2247) (e902cf04)
+
 ## [2.341.0] - 2026-12-27
 
 ### Features
