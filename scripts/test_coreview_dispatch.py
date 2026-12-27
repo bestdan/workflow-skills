@@ -1190,6 +1190,11 @@ class Input(Base):
         self.assertIn("+KEPT", text)
         self.assertIn("b/empty.txt", text)
 
+    def test_a_hidden_file_that_cannot_be_read_is_not_taken_for_an_empty_one(self):
+        self.assertTrue(DISPATCH.placeholder(str(self.dir), ".gone"))
+        with mock.patch.object(DISPATCH.os, "lstat", side_effect=PermissionError):
+            self.assertRaises(PermissionError, DISPATCH.placeholder, "/", ".mine")
+
     def test_a_failed_cleanup_keeps_exit_4_and_touches_nothing_else(self):
         # The input path is a directory someone left: removing it fails, and
         # that failure must neither mask exit 4 nor reach other entries.

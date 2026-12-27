@@ -2194,7 +2194,7 @@ class LocalTests(LocalCase):
         self.phase("close", "ok", *self.simple("deferred"))
 
 
-class LocalStagedTests(LocalCase):
+class LocalEarlierWorkTests(LocalCase):
     def test_a_file_with_only_staged_work_is_not_committed(self):
         self.git("add", "old.py")
         (self.repo / "old.py").write_text("a = 1\n")
@@ -2203,6 +2203,19 @@ class LocalStagedTests(LocalCase):
         (self.repo / "old.py").write_text("a = 3\n")
         reply = self.phase("fix-check", "ok", "--with-edits")
         self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
+
+    def test_work_done_after_the_review_is_not_committed_with_a_fix(self):
+        (self.repo / "kept.py").write_text("k = 1\n")
+        self.git("add", "kept.py")
+        self.git("commit", "-q", "-m", "one more")
+        self.head = self.git("rev-parse", "HEAD")
+        self.graded()
+        (self.repo / "kept.py").write_text("k = 2\n")
+        reply = self.phase("fix-check", "ok", *self.simple())
+        self.assertEqual(reply["changed"], ["kept.py"])
+        (self.repo / "kept.py").write_text("k = 3\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["kept.py"]))
 
 
 class LocalFixTests(LocalCase):

@@ -141,7 +141,7 @@ fix-check
   --with-edits  the round's own edits are there. Use it before staging and before
                 each later batch. The answer's `changes` shows what changed. For a
                 --local round, `commit` and `leave` list the files edited since
-                `prepare`: those to commit, and those that already held
+                the first `fix-check`: those to commit, and those that already held
                 uncommitted work, where the edits stay uncommitted.
 
 push
@@ -3263,7 +3263,21 @@ def fix_check_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn
         fix_blocked("fix", reason, state, fix_line(args), facts)
     target = json.loads(out.splitlines()[0].partition("phase=fix ")[2])
     # The PR and the checkout are both at the reviewed head, so any fix was withdrawn.
-    save_fix(run_id, None, target=target)
+    fields: Dict[str, Any] = {"target": target}
+    warning = ""
+    if is_local(pr):
+        warning = " It holds the user's uncommitted work: change only what a fix needs."
+        if not (nothing or args.with_edits or state.get("target")):
+            # No fix is in yet, so any change since `prepare` is somebody else's work.
+            changed = edited_since(state)
+            fields["dirty"] = dirty_files(state["checkout"])
+            if changed:
+                facts["changed"] = changed
+                warning += (
+                    " The files in `changed` are not as they were reviewed. Read them "
+                    "again before you fix anything in them, and tell the user."
+                )
+    save_fix(run_id, None, **fields)
     if nothing:
         raise nothing
     if not args.with_edits:
@@ -3274,12 +3288,7 @@ def fix_check_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn
             target=target,
             next="The checkout is clear to edit. Go on with step 9 of SKILL.md, then "
             "apply the fixes. Before you stage them, and before a later batch, run: "
-            f"{command('fix-check', '--run', run_id, '--with-edits')}"
-            + (
-                " It holds the user's uncommitted work: change only what a fix needs."
-                if is_local(pr)
-                else ""
-            ),
+            f"{command('fix-check', '--run', run_id, '--with-edits')}{warning}",
         )
     code, changes, err = script(
         "tree-drift-guard.sh", "snapshot", f"{tree_snapshot(run_id)}.fix"

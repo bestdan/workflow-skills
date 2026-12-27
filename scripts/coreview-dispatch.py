@@ -357,7 +357,7 @@ def placeholder(top: str, name: str) -> bool:
         return False
     try:
         found = os.lstat(os.path.join(top, name))
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return True
     empty = stat.S_ISREG(found.st_mode) and found.st_size == 0
     return empty or stat.S_ISCHR(found.st_mode)
