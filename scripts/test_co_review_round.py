@@ -2098,6 +2098,14 @@ class ReadOnlyTests(PinnedCase):
         self.assertEqual(self.saved(self.run_id)["outcome"], "completed")
         self.assertEqual((self.posted(), len(self.ledger_rows())), ([], 3))
 
+    def test_a_base_that_moves_stops_neither_launch_nor_collect(self):
+        self.config.write_text("local_reviewers:\n  - codex\n")
+        self.run_id = self.prepare("ok", "7", options=self.OPTIONS)["run_id"]
+        self.world(views=[{**self.view, "baseRefOid": "c" * 40}])
+        self.launch("ok", "--route", "cli")
+        self.bot_time(500)
+        self.collect("ok", "--failed", "codex")
+
     def test_a_head_that_moves_ends_the_round_without_a_status(self):
         self.begin_record()
         self.world(views=[{**self.view, "headRefOid": "c" * 40}])

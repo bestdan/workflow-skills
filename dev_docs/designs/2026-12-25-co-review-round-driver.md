@@ -276,7 +276,8 @@ A phase refuses to run when:
 - the PR's live head is not the one this phase expects (the reviewed SHA, or the
   saved fix SHA after the push), or its base branch changed. The base branch's
   tip must match only in `prepare`, `launch` and the guard re-run after the bot
-  wait; GitHub Actions pins it throughout. The existing PR guard decides this,
+  wait. GitHub Actions pins it throughout, and a read-only round checks it only in
+  `prepare`. The existing PR guard decides this,
   and the driver calls it where `SKILL.md` calls it now. With a fix commit,
   `close` runs the landed check first, so a PR that merged around the push goes to
   the recovery in section 1 instead of this refusal;

@@ -3,7 +3,8 @@
 Keep the PR number, repository, head SHA, head branch and base branch from
 step 3 throughout the round. Every PR phase checks the base branch, including
 retargets where both branches point to the same SHA. Prepare and dispatch
-also require the pinned base SHA. Later phases allow the same branch's tip
+also require the pinned base SHA, though the driver checks it only in `prepare`
+for a read-only round. Later phases allow the same branch's tip
 to advance except in GitHub Actions mode.
 
 ```bash

@@ -1605,9 +1605,15 @@ def dirt() -> str:
     return said
 
 
-def check_dispatch(state: Dict[str, Any], line: str) -> None:
-    pr = state["phases"]["prepare"]["answer"]
+def dispatch_reason(pr: Dict[str, Any]) -> str:
+    """Why the guard blocks a round that `prepare` has already started, or ""."""
     reason = guard("dispatch", pr)
+    # A read-only report is on the two pinned commits, wherever the base goes next.
+    return "" if (pr["mode"], reason) == ("read-only", "base-moved") else reason
+
+
+def check_dispatch(state: Dict[str, Any], line: str) -> None:
+    reason = dispatch_reason(state["phases"]["prepare"]["answer"])
     if reason == "read-failed":
         again(
             "the PR guard could not read the PR",
@@ -2923,14 +2929,16 @@ def grade(args: argparse.Namespace) -> Dict[str, Any]:
 
 def require_publishable(pr: Dict[str, Any], line: str) -> None:
     # A read-only round publishes nothing, and the guard refuses to be asked.
-    phase = "dispatch" if pr["mode"] == "read-only" else "publish"
-    reason = guard(phase, pr)
+    if pr["mode"] == "read-only":
+        phase, reason = "dispatch", dispatch_reason(pr)
+    else:
+        phase, reason = "publish", guard("publish", pr)
     if reason == "read-failed":
         again(
             "the PR guard could not read the PR",
             f"Run this once more: {line} If it repeats, abort the round.",
         )
-    if reason and (phase, reason) != ("dispatch", "base-moved"):
+    if reason:
         stop(f"PR guard {phase}: {reason}")
 
 

@@ -569,7 +569,7 @@ class SkillGuardTests(unittest.TestCase):
         self.assertIsNotNone(step)
         assert step is not None
         self.assertIn(
-            "In attended default PR mode, ask whether to proceed with publication",
+            "In an attended default or `github-actions` round, ask whether to proceed with publication",
             step.group(),
         )
         self.assertIn(
