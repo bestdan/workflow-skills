@@ -107,6 +107,7 @@ STRICT_FILES=(scripts/research-spike.py)
 # coreview-codex-access.py and, through the MCP config it writes, by codex,
 # final-head-check.py, which loads co-review-evidence.py, the same way by
 # skills/deliver-task/SKILL.md step 7,
+# coder-line-check.py the same way by skills/select-coder/when-to-route.md,
 # pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
 # loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
@@ -141,6 +142,7 @@ CONSUMER_FILES=(
   scripts/co-review-status.py
   scripts/co-review-carry.py
   scripts/final-head-check.py
+  scripts/coder-line-check.py
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py

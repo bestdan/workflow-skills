@@ -259,12 +259,11 @@ Under `--run-state` the branch is in its own worktree (never the run worktree), 
 `scripts/task-worktree.sh`, entered for steps 3–6 once the `--run-state` and `--questions`
 paths are absolute, and left with `ExitWorktree` (`keep`) when the task ends: [`references/task-worktree.md`](references/task-worktree.md).
 
-1. **Route the worker.** Read the task's **content** first — the card body
-   (`repo-pr`) or the issue description (tracker) — and pass _that_ (not the bare
-   slug/id, which carries no signal) to `select-coder --non-interactive` (via the
-   `Skill` tool) to pick the coder backend/model. The non-interactive path never
-   prompts. A worktree has no `.coders.yml` (git-ignored); select-coder probes
-   and writes it. Route mechanical work cheap, judgment-heavy work strong. If
+1. **Route the worker.** [`when-to-route.md`](../select-coder/when-to-route.md)
+   says whether this task must be routed (above 2 points, it must) and which
+   `Coder:` line the PR body carries. In place, write the code yourself on the task branch, then go to item 3. To route, pass the
+   task's **content** (the card body or issue description, not the bare slug/id)
+   to `select-coder --non-interactive` via the `Skill` tool. If
    the same `--run-state` says `run_profile: less-claude`, invoke
    `select-coder --cao-fleet --non-interactive`, then map its `codex:*` result
    to the recorded `cao-codex` or its `agy:*` result to `cao-agy`; set
@@ -339,7 +338,7 @@ PR ready. If the read fails, treat it as no write access.
   conventions (for example, `fix(scope): … [PRE-12]` plus the linked issue).
   The title grammar is the `agent-guidance` plugin's `portable.md` (`Git:`
   bullet), not this file.
-- **PR body:** step 3's evidence (check output, screenshots, artifact paths),
+- **PR body:** the `Coder:` line, step 3's evidence (check output, screenshots, artifact paths),
   **how-to-evaluate steps** for any human-judgment item, and, where a merge
   policy exists, the **decision brief** ([`references/decision-brief.md`](references/decision-brief.md)).
 - **Temp files** (the PR body, review inputs, payloads) go in the task-scoped directory `"${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"` prints, never a bare name in `/tmp/claude/` or `$TMPDIR`.
@@ -452,6 +451,7 @@ remaining findings and proceed — don't loop.
   Then check the final head with `scripts/final-head-check.py`: a fix
   pushed after the last round sits on a head no reviewer saw, and the hand-off
   leads with [`final head not reviewed: <sha>`](references/final-head.md) as a merge blocker.
+- **The `Coder:` line must pass [its check](../select-coder/when-to-route.md#record-it).** A failure holds the hand-off.
 - **Publish, then write the review signal.** The handler owns this whole
   transition. Run its hand-off section, which marks the reviewed PR ready
   exactly once, then writes its review signal. On gh-issue, the signal is
@@ -477,7 +477,7 @@ remaining findings and proceed — don't loop.
      `final head not reviewed: <sha>` when the check said so, and how many
      items wait in the closing section (or "nothing needs you").
   2. **What changed** — a few lines, by behavior, not by file.
-  3. **Review and evidence** — reviewer classes that ran, what the rounds
+  3. **Review and evidence** — the `Coder:` line, reviewer classes that ran, what the rounds
      applied, evidence paths, and both of the lander's `LAND:` lines.
   4. **Process notes** — deviations from the normal flow, worktree left in
      place. Omit when empty.
