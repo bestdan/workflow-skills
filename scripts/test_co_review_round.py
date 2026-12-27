@@ -3036,7 +3036,28 @@ class NextByPrTests(RoundCase):
         self.assertEqual((reply["run_id"], reply["other_versions"]), (mine, [run]))
 
 
-class SaveReplyTests(RoundCase):
+# What `collect` and `record` both do with a child's ID, without a round around it.
+COPY = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
+driver = importlib.util.module_from_spec(spec)
+sys.modules["driver"] = driver
+spec.loader.exec_module(driver)
+run, child, attempt, reviewer, stopped = json.loads(sys.argv[2])
+try:
+    path, _ = driver.copy_reply(run, child, attempt, reviewer, stopped)
+    said = {"result": "ok", "saved": path}
+except driver.record.InputError as exc:
+    said = {"result": "invalid", "reason": str(exc)}
+except driver.Unbound as exc:
+    said = {"result": "again", "reason": exc.reason, "step": exc.step}
+except driver.Done as done:
+    said = done.answer
+print(json.dumps(said))
+"""
+
+
+class ChildReplyTests(RoundCase):
     """A child's reply is copied only when it is this run's, finished and whole."""
 
     AGENT = "a0123456789abcdef"
@@ -3114,12 +3135,23 @@ class SaveReplyTests(RoundCase):
         shown = {"thread": {**thread, **changes}, "messages": messages, "error": None}
         (self.home / "thread.json").write_text(json.dumps(shown))
 
-    def save(self, result, *argv, child=None):
-        argv = argv or ("--reviewer", "book")
-        child = child or self.AGENT
-        reply = self.answer(
-            self.drive("save-reply", "--run", RUN, "--child", child, *argv), result
+    def copy(self, reviewer="book", child=None, attempt=1, stopped=False):
+        given = json.dumps([RUN, child or self.AGENT, attempt, reviewer, stopped])
+        proc = subprocess.run(
+            [sys.executable, "-c", COPY, str(SCRIPT), given],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def save(self, result, reviewer="book", **given):
+        """Copy a reply, the reconciler's when `reviewer` is None."""
+        reply = self.copy(reviewer, **given)
+        self.assertEqual(reply["result"], result, reply)
         if result == "ok":
             path = Path(reply["saved"])
             self.assertEqual(os.stat(path).st_mode & 0o077, 0)
@@ -3137,16 +3169,16 @@ class SaveReplyTests(RoundCase):
         # T3 puts its own line above the task.
         self.thread(self.prompt("reviewer=agy"), "Reading.", "Found it.")
         self.assertEqual(
-            self.save("ok", "--reviewer", "agy", child=self.THREAD),
+            self.save("ok", "agy", child=self.THREAD),
             (f"agy.{RUN}.out", "Found it.\n"),
         )
         (self.folder / f"agy.{RUN}.out").unlink()
         # A T3 thread's ID can also be a plain UUID.
         uuid = "dc52428b-7516-4338-bb66-09f11f56ad4f"
         (self.home / "thread.id").write_text(uuid)
-        self.save("ok", "--reviewer", "agy", child=uuid)
+        self.save("ok", "agy", child=uuid)
         (self.folder / f"agy.{RUN}.out").unlink()
-        reason = self.save("again", "--reviewer", "agy", child="thread:other")
+        reason = self.save("again", "agy", child="thread:other")
         self.assertIn("could not read", reason)
 
     def test_a_child_that_is_not_the_expected_one_is_refused(self):
@@ -3163,13 +3195,13 @@ class SaveReplyTests(RoundCase):
                 self.transcript(prompt, *self.hands_back("Found it."))
                 self.assertIn("launch prompt", self.save("again"))
         self.thread(None, "Found it.")
-        reason = self.save("again", "--reviewer", "agy", child=self.THREAD)
+        reason = self.save("again", "agy", child=self.THREAD)
         self.assertIn("launch prompt", reason)
         # A marker quoted in the reply does not count.
         self.transcript("Review.", *self.says(self.prompt()))
         self.assertIn("launch prompt", self.save("again"))
         self.transcript(self.prompt(attempt=2), *self.says("Found it."))
-        self.save("ok", "--reviewer", "book", "--attempt", "2")
+        self.save("ok", attempt=2)
 
     def test_an_unfinished_child_is_refused(self):
         tool = [{"type": "tool_use", "id": "t0", "name": "Bash", "input": {}}]
@@ -3221,7 +3253,6 @@ class SaveReplyTests(RoundCase):
                     self.assertIn("no findings", saved)
 
     def test_an_unfinished_t3_child_is_refused(self):
-        argv = ("--reviewer", "agy")
         for changes in (
             {"status": "running", "activeRunId": "r1"},
             {"status": "failed"},
@@ -3229,17 +3260,17 @@ class SaveReplyTests(RoundCase):
         ):
             with self.subTest(changes):
                 self.thread(self.prompt("reviewer=agy"), "Found it.", **changes)
-                reason = self.save("again", *argv, child=self.THREAD)
+                reason = self.save("again", "agy", child=self.THREAD)
                 self.assertIn("not finished", reason)
         (self.home / "thread.json").write_text('{"thread": {}, "messages": []}')
-        reason = self.save("again", *argv, child=self.THREAD)
+        reason = self.save("again", "agy", child=self.THREAD)
         self.assertIn("not finished", reason)
         self.thread(self.prompt("reviewer=agy"), "It.", "REVIEW_COMPLETE: FINDINGS")
-        self.assertIn("no findings", self.save("again", *argv, child=self.THREAD))
+        self.assertIn("no findings", self.save("again", "agy", child=self.THREAD))
         for output in ("not json", "[]", "{}", '{"thread": {}, "messages": [{}]}'):
             with self.subTest(output):
                 (self.home / "thread.json").write_text(output)
-                reason = self.save("again", *argv, child=self.THREAD)
+                reason = self.save("again", "agy", child=self.THREAD)
                 self.assertIn("cannot read", reason)
 
     def test_a_reconciler_reply_must_be_a_whole_valid_array(self):
@@ -3252,16 +3283,16 @@ class SaveReplyTests(RoundCase):
         ):
             with self.subTest(reply=reply):
                 self.transcript(prompt, *self.hands_back(reply))
-                self.assertIn("not valid", self.save("again", "--reconciler"))
+                self.assertIn("not valid", self.save("again", None))
         for reply in (self.VERDICTS, f"```json\n{self.VERDICTS}\n```"):
             self.transcript(prompt, *self.hands_back(reply))
             self.assertEqual(
-                self.save("ok", "--reconciler"),
+                self.save("ok", None),
                 (f"reconciler.{RUN}.json", self.VERDICTS + "\n"),
             )
             (self.folder / f"reconciler.{RUN}.json").unlink()
         self.mapping.unlink()
-        self.assertIn("no saved labels", self.save("again", "--reconciler"))
+        self.assertIn("no saved labels", self.save("again", None))
 
     def codex_child(self, reply="Found it.", who="reviewer=agy", attempt=1, **meta):
         """A sub-agent named as the driver names it, whatever its reply says."""
@@ -3272,19 +3303,17 @@ class SaveReplyTests(RoundCase):
 
     def test_a_codex_child_is_known_by_its_lead_its_name_and_its_marker(self):
         self.codex()
-        agy = ("--reviewer", "agy")
         child = self.codex_child("\nMARKER\nFound\nit.")
         self.assertEqual(
-            self.save("ok", *agy, child=child), (f"agy.{RUN}.out", "Found\nit.\n")
+            self.save("ok", "agy", child=child), (f"agy.{RUN}.out", "Found\nit.\n")
         )
         (self.folder / f"agy.{RUN}.out").unlink()
         self.assertIn("not named", self.save("again", child=child))
-        reason = self.save("again", *agy, "--attempt", "2", child=child)
+        reason = self.save("again", "agy", child=child, attempt=2)
         self.assertIn("not named", reason)
-        self.assertIn("not the path", self.save("again", *agy, child=child[6:]))
+        self.assertIn("not the path", self.save("again", "agy", child=child[6:]))
         # Codex shows the lead another ID too, which looks like a T3 thread's.
-        proc = ("save-reply", "--run", RUN, "--child", self.LEAD, *agy)
-        self.assertIn("spawn_agent", self.answer(self.drive(*proc), "again")["next"])
+        self.assertIn("spawn_agent", self.copy("agy", child=self.LEAD)["next"])
         for said, why in (
             ("Found it.", "marker line"),
             ("It says:\nMARKER\nFound it.", "marker line"),
@@ -3294,7 +3323,7 @@ class SaveReplyTests(RoundCase):
         ):
             with self.subTest(said=said):
                 self.codex_child(said)
-                self.assertIn(why, self.save("again", *agy, child=child))
+                self.assertIn(why, self.save("again", "agy", child=child))
         for changes in (
             {"forked_from_id": self.LEAD},
             {"session_id": "other"},
@@ -3304,21 +3333,12 @@ class SaveReplyTests(RoundCase):
         ):
             with self.subTest(changes):
                 self.codex_child("MARKER\nFound it.", **changes)
-                self.save("again", *agy, child=child)
-        # The first request must not show the marker. The next refusal must.
+                self.save("again", "agy", child=child)
         self.codex_child("Found it.")
-        proc = ("save-reply", "--run", RUN, "--child", child, *agy)
-        step = self.answer(self.drive(*proc), "again")["next"]
-        self.assertIn("--asked", step)
-        self.assertNotIn("attempt", step)
-        step = self.answer(self.drive(*proc, "--asked"), "again")["next"]
-        marker = f"co-review-child: run={RUN} reviewer=agy attempt=2"
-        digest = hashlib.sha256(marker.encode()).hexdigest()[:12]
-        self.assertIn(marker, step)
-        self.assertIn(f"agy_2_{digest}", step)
+        self.assertEqual(self.copy("agy", child=child)["step"], "ask")
         self.codex_child("MARKER\nFound it.")
         self.codex_child("MARKER\nFound it.", file="2")
-        self.assertIn("2 files", self.save("again", *agy, child=child))
+        self.assertIn("2 files", self.save("again", "agy", child=child))
 
     def test_only_a_codex_childs_latest_turn_counts(self):
         self.codex()
@@ -3326,9 +3346,8 @@ class SaveReplyTests(RoundCase):
         name = first.rpartition("/")[2]
         marker = f"co-review-child: run={RUN} reviewer=agy attempt=1"
         done = self.turn(f"{marker}\nOne.")
-        argv = ("--reviewer", "agy")
         self.native(name, done, self.turn(number=2, end=None))
-        reason = self.save("again", *argv, "--stopped", child=first)
+        reason = self.save("again", "agy", child=first, stopped=True)
         self.assertIn("stopped before", reason)
         for second, why in (
             (self.turn(number=2, end=None), "not finished"),
@@ -3336,33 +3355,26 @@ class SaveReplyTests(RoundCase):
             (self.turn("Two.", number=2), "marker line"),
         ):
             self.native(name, done, second)
-            self.assertIn(why, self.save("again", *argv, child=first))
+            self.assertIn(why, self.save("again", "agy", child=first))
         self.native(name, done, self.turn(f"{marker}\nTwo.", number=2))
-        self.assertEqual(self.save("ok", *argv, child=first)[1], "Two.\n")
+        self.assertEqual(self.save("ok", "agy", child=first)[1], "Two.\n")
 
     def test_a_codex_child_is_refused_where_its_lead_cannot_be_seen(self):
         self.codex()
         child = self.codex_child("MARKER\nFound it.")
         del self.env["CODEX_THREAD_ID"]
-        argv = ("--reviewer", "agy")
-        self.assertIn("not both set", self.save("again", *argv, child=child))
+        self.assertIn("not both set", self.save("again", "agy", child=child))
         self.codex()
         shutil.rmtree(self.home / ".codex")
-        self.assertIn("no folder", self.save("again", *argv, child=child))
+        self.assertIn("no folder", self.save("again", "agy", child=child))
 
     def test_an_unknown_run_reviewer_or_child_is_refused(self):
-        self.assertIn("plan", self.save("again", "--reviewer", "codex"))
+        self.assertIn("plan", self.save("again", "codex"))
         self.assertIn("0 transcripts", self.save("again"))
         self.meta.unlink()
-        self.assertIn("no saved identity", self.save("stop"))
-        run = ("save-reply", "--run", RUN, "--child")
-        for argv in (
-            (*run, "../x", "--reviewer", "book"),
-            (*run, self.AGENT, "--reviewer", "../x"),
-            (*run, self.AGENT, "--reviewer", "book", "--reconciler"),
-            (*run, self.AGENT),
-            (*run, self.AGENT, "--reviewer", "book", "--attempt", "0"),
-        ):
+        self.assertIn("no saved identity", self.save("invalid"))
+        run = ("record", "--run", RUN, "--child")
+        for argv in ((*run, "../x"), (*run, self.AGENT, "--attempt", "0"), run[:3]):
             self.assertEqual(self.drive(*argv).returncode, 2)
 
 

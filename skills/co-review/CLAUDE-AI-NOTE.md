@@ -7,13 +7,29 @@ local checkout differs from the reviewed head.
 Review the diff and join every reviewer task you launched before starting
 reconciliation. Use only completed reviews in the blind packet. Report a
 requested reviewer that exceeded its deadline as timed out. Follow
-[step 8](SKILL.md) for the blind packet and judging rules. Spawn the reconciler and
-validate its array by items 1 to 3 of
-[Record the grades](references/written-steps.md#record-the-grades), with the bundled
-`scripts/tree-drift-guard.sh` (in a Git worktree only) and
-`scripts/co_review_verdicts.py`.
+[step 8](SKILL.md) for the blind packet and judging rules, then
+[grade the findings](#grade-the-findings) below.
 
 Present the validated findings in chat. The round driver (every
 `co-review-round.py` command in `SKILL.md`), saved reviewer plan, completion
 command, ledger, stamp, and commit status are part of the installed plugin
 workflow, so skip them here.
+
+## Grade the findings
+
+These steps stand in for the driver's `collect` and `record`. The two scripts are in
+this skill's own `scripts/` folder: run them by absolute path.
+
+1. **Before the spawn,** in a Git worktree only, run
+   `scripts/tree-drift-guard.sh snapshot "<TREE_SNAPSHOT>"` with a temp path outside the
+   worktree. Then spawn one fresh sub-agent that inherits none of this conversation. Give
+   it the packet, the diff and step 8's judging rules, and ask for only the JSON array.
+   Tell it to change no file, stage nothing and run no command that writes.
+2. **When it returns,** run the guard's `verify` with the same path. Exit 1 means drift:
+   report it without attribution and exclude unexpected edits from fixes. Report guard
+   errors as unverified. Repeat this if the sub-agent runs again.
+3. **Save and validate the array.** Save the whole reply, unchanged, to a file outside the
+   worktree. Require exit 0 from `python3 scripts/co_review_verdicts.py <reconciler.json>`
+   with one `--label "<neutral label>"` per packet source. If validation fails, ask the
+   same sub-agent once to correct the array. If it fails again, report an incomplete
+   review and do not use the grades.

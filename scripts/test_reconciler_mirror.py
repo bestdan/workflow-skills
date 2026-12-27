@@ -77,9 +77,16 @@ class ReconcilerMirrorTests(unittest.TestCase):
             guide = (skill / "SKILL.md").read_text()
             self.assertIn("[the bundled instructions](CLAUDE-AI-NOTE.md)", guide)
             self.assertIn("The round driver", note)
-            self.assertIn("references/written-steps.md#record-the-grades", note)
-            steps = (skill / "references/written-steps.md").read_text()
-            self.assertIn("### Record the grades", steps)
+            # The zip has no driver, so the note itself holds the grading steps, and
+            # every script they name is one the zip ships.
+            self.assertIn("[grade the findings](#grade-the-findings)", note)
+            _, _, steps = note.partition("## Grade the findings\n")
+            named = set(re.findall(r"scripts/[\w-]+\.(?:py|sh)", steps))
+            self.assertEqual(
+                named, {"scripts/tree-drift-guard.sh", "scripts/co_review_verdicts.py"}
+            )
+            for name in named:
+                self.assertTrue((skill / name).is_file(), name)
             grades = root / "grades.json"
             grades.write_text("[]")
             result = subprocess.run(

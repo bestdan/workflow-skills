@@ -2,7 +2,7 @@
 
 `copilot` is a built-in default reviewer. Like `agy` and `grok` — and unlike stateless `codex` — it is **cloud-backed and agentic**: it authenticates to GitHub, runs the model in GitHub's cloud, can edit files and run shell commands, and persists a **session** you can resume (`--continue`, `-r`/`--resume`). It therefore **requires a GitHub Copilot subscription with CLI access, an auth token, and network** — its invocation **cannot run inside a restrictive Bash sandbox**. If `copilot` errors with `Access denied by policy settings` (org/subscription gating), an auth/login failure, or a network error, treat it like any missing reviewer: note it, skip it, never fatal.
 
-Its dispatch line is rendered by `scripts/coreview-dispatch.py command copilot` ([written steps](../references/written-steps.md#step-5-start-the-reviewers), **Reviewer input and commands**); this file says why that line has the shape it has. Unlike `codex` and `crush`, copilot takes **no pointer**; see the first quirk below.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command copilot`, which `launch` runs; this file says why that line has the shape it has. Unlike `codex` and `crush`, copilot takes **no pointer**; see the first quirk below.
 
 ## No pre-flight probe — catch failures from output
 

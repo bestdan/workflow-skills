@@ -2,7 +2,7 @@
 
 `codex` is a built-in default reviewer. Unlike `agy`/`copilot` it is **stateless and sandboxed**: `codex exec --sandbox read-only` runs the model with no cross-session memory and no write access for the commands the model runs. So it needs **no pre-flight auth probe** and **no empty-input guard** — it's the simplest reviewer to drive. It is dispatched from a fixed, empty `<NEUTRAL>` directory, never from the reviewed repo: see [Why a neutral cwd](#why-a-neutral-cwd). Its voice is OpenAI, distinct from Claude (the main agent), Gemini (`agy`), and xAI (`grok`).
 
-Its dispatch line is rendered by `scripts/coreview-dispatch.py command codex` ([written steps](../references/written-steps.md#step-5-start-the-reviewers), **Reviewer input and commands**); this file says why that line has the shape it has.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command codex`, which `launch` runs; this file says why that line has the shape it has.
 
 If `codex` errors or isn't runnable, note it and skip — a missing reviewer is never fatal.
 
@@ -77,7 +77,7 @@ Removing the entry turns access off. Opting in means files of that repo beyond t
 
 **When a host such as T3 launches the reviewers,** its own codex cannot be confined, so in an opted-in repo `command codex --route <route>` moves codex to the command line, and only codex. That needs a codex command line that is installed, logged in through `auth.json` and lists the model. Without one, the host launches codex on the diff ([routes](../references/routes.md#codex-with-repo-access)).
 
-If the harness refuses the `coreview-codex-access.py` line, render again with `command codex … --diff-only` and dispatch that. Render that line only to run it: rendering records the review as diff-only. The line is approved by `SKILL.md`'s `allowed-tools`, not by the rules below ([when that grant applies](../references/permissions.md#plugin-scripts)).
+If the harness refuses the `coreview-codex-access.py` line, run the entry's `if_refused`, `launch --diff-only codex`, and start what it returns. Run it only after a refusal: it records the review as diff-only. The line is approved by `SKILL.md`'s `allowed-tools`, not by the rules below ([when that grant applies](../references/permissions.md#plugin-scripts)).
 
 ## Why a neutral cwd
 

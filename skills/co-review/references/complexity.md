@@ -4,42 +4,14 @@ Step 6 scores the diff before it judges scope, so every run of every reviewer
 sees the same number for the same change. The score is an **input** to the
 split judgment, never a replacement for it.
 
-## Run it
+## The three lines
 
-`launch` has already run this for the rounds it starts. Its `complexity` holds the
-three lines below.
+`launch` scores the diff the round reviews, with `scripts/pr-complexity.py`, and returns its
+output as `complexity`. Under `--post`, in a read-only round and in a GitHub Actions round
+the checkout is not the PR's, so its `.gitattributes` is not read and only the path and
+header rules apply. The score describes the diff, whoever wrote it.
 
-Feed it the diff the mode already reviews, in one Bash call. `<config>` is the
-absolute path of `.co-review.yml`: `config` in what `prepare` printed, or the
-[config folder](written-steps.md#the-config-folder)'s copy on the written steps. A
-missing file is not an error.
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py" --diff-file "<step-3-saved-diff>" --config "<config>" --root "<checkout>"
-```
-
-`<checkout>` is the absolute path of the tree step 3 established, so the
-script can read its `.gitattributes` for `linguist-generated` paths.
-
-**Type the plugin's absolute path in place of `${CLAUDE_PLUGIN_ROOT}`.** The variable is
-not expanded in this file or in the Bash environment, so the line above copied literally
-runs `/scripts/pr-complexity.py`.
-
-- `--local`: first run `git merge-base <base> HEAD` as a call of its own,
-  then pipe
-  `git diff --src-prefix=a/ --dst-prefix=b/ <merge-base>` into the script
-  without `--diff-file`. Diffing against
-  `<base>` itself scores work `<base>` gained after this branch left it as
-  if it were this change, which inflates the score. The prefixes override a
-  user's `diff.noprefix` or `diff.mnemonicPrefix`, which the parser cannot
-  read past. Pass each untracked file step 3 found as `--untracked <path>`.
-- `--post`: drop `--root`. The checkout's `.gitattributes` is not the PR's, so
-  only the path and header rules apply. The score describes the diff, whoever
-  wrote it.
-- **Read-only fallback:** feed the capture's `raw.diff` to the script and
-  omit `--root`. See [the pinned review inputs](reaching-the-prs-branch.md#pin-the-review-inputs-step-3).
-
-It prints three lines. The first two are the report:
+The first two lines are the report:
 
 ```
 ### Complexity: 72 / 100 (large)
@@ -69,9 +41,8 @@ each category are in the script's header, which is their one home.
   section 1's reviewer line so the caller can read the score without parsing
   markdown.
 
-The script exits 3 for an empty diff. If it exits
-non-zero, open the summary with
-`### Complexity: unavailable — <the stderr line>` and judge scope on the
+When `warnings` says that complexity was not scored, open the summary with
+`### Complexity: unavailable — <that warning's reason>` and judge scope on the
 qualitative signals alone. Never estimate a score yourself; a guessed number
 is exactly what the script exists to remove. Not fatal.
 
