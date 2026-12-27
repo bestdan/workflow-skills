@@ -24,8 +24,10 @@ For a round that `prepare` did not hand to the written steps, `co-review-round.p
 the next two sections. Give it `--route` and the host's catalog, saved to a file as
 `--catalog`, or `--no-catalog`. It asks for a lookup or an approval when it needs one,
 and each entry it returns names the command to run if the host refuses that launch.
-For a reviewer whose driver has no mapping, such as `copilot` on T3, name the account
-with `--provider-instance <reviewer>=<id>`.
+On T3, copilot is skipped unless exactly one of its providers can run a child task. The
+skip lists the ones found. To choose one, or one relabelled in T3, pass
+`--provider-instance copilot=<id>` on the first full `launch`. A reviewer with no T3
+driver mapping, such as `crush`, always needs `--provider-instance <reviewer>=<id>`.
 
 ## Selecting and dispatching reviewers
 

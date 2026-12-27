@@ -12,6 +12,42 @@ def _partial(data: dict, row: dict) -> bool:
     return bool(row.get("omittedModels") or data.get("omittedModels"))
 
 
+# T3 can list copilot twice: under its own driver, and as an ACP Registry agent.
+# Every registry agent shares the driver `acpRegistry`, and the listing omits the
+# agent's name in the registry. T3 does build the instance ID from the agent's
+# label, adding `_2` and so on when that ID is taken.
+_REGISTRY_COPILOT = re.compile(r"^acpRegistry_github_copilot(_[0-9]+)?$")
+
+
+def _row_matches(row: dict, driver: Optional[str], instance: Optional[str]) -> bool:
+    owner, kind = row.get("providerInstanceId"), row.get("driverKind")
+    if instance is not None and instance != owner:
+        return False
+    if driver is None or driver == kind:
+        return True
+    if driver != "githubCopilot" or kind != "acpRegistry":
+        return False
+    # The user can relabel a registry agent, so an ID they name is trusted.
+    return instance is not None or bool(_REGISTRY_COPILOT.match(str(owner)))
+
+
+def single_provider_problem(providers: list[Provider]) -> Optional[str]:
+    """Why `providers` does not settle on one that can run a child, or None."""
+    runnable = [p for p in providers if p.runnable and not p.disabled]
+    if len(runnable) == 1:
+        return None
+    if not providers:
+        return "T3 lists no matching provider"
+    found = "; ".join(
+        f"{p.instance} ("
+        + ("can run" if p in runnable else p.detail or "cannot run a child task")
+        + ")"
+        for p in providers
+    )
+    count = "more than one provider" if runnable else "no provider"
+    return f"{count} can run a child task: {found}"
+
+
 def matching_providers(
     data: Any,
     driver: Optional[str],
@@ -27,10 +63,7 @@ def matching_providers(
     for row in providers:
         if not isinstance(row, dict):
             raise ValueError("expected a T3 provider object")
-        provider_id = row.get("providerInstanceId")
-        if instance is not None and instance != provider_id:
-            continue
-        if driver is not None and driver != row.get("driverKind"):
+        if not _row_matches(row, driver, instance):
             continue
         listed = row.get("models", [])
         if not isinstance(listed, list):
@@ -39,7 +72,7 @@ def matching_providers(
         constraints = [str(c) for c in row.get("constraints") or []]
         provider = Provider.from_snapshot(
             {
-                "instance": provider_id,
+                "instance": row.get("providerInstanceId"),
                 "runnable": row.get("canRunChildTask", False),
                 "disabled": any("disabled" in c.lower() for c in constraints),
                 "detail": "; ".join(constraints),
@@ -105,9 +138,7 @@ def pin_equivalent(
     for row in providers:
         if not isinstance(row, dict):
             continue
-        if instance is not None and instance != row.get("providerInstanceId"):
-            continue
-        if driver is not None and driver != row.get("driverKind"):
+        if not _row_matches(row, driver, instance):
             continue
         owner = row.get("providerInstanceId")
         constraints = [str(c) for c in row.get("constraints") or []]

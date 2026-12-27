@@ -688,6 +688,24 @@ def cheap(**models: str) -> Dict[str, Any]:
 
 AGY_ONLY = {"name": "agy", "kind": "builtin"}
 
+NATIVE = "githubCopilot"
+REGISTRY = "acpRegistry_github_copilot"
+
+
+def copilot(instance: str, enabled: bool = True, **extra: Any) -> Dict[str, Any]:
+    """A copilot row as T3 lists it; a disabled one still lists `auto`."""
+    row = codex(
+        ["auto"],
+        providerInstanceId=instance,
+        driverKind=NATIVE if instance == NATIVE else "acpRegistry",
+        displayName="GitHub Copilot",
+        **extra,
+    )
+    if not enabled:
+        row["canRunChildTask"] = False
+        row["constraints"] = ["Provider instance is disabled."]
+    return row
+
 
 class SelectTests(unittest.TestCase):
     def select(
@@ -724,6 +742,71 @@ class SelectTests(unittest.TestCase):
             [(s["reviewer"], s["model"]) for s in r["selected"]], [("codex", PIN)]
         )
         self.assertEqual(r["skipped"], [])
+
+    def copilot(self, providers: list, *extra: str, **kw: Any) -> tuple:
+        args = dict(cheap(), reviewers=[{"name": "copilot", "kind": "builtin"}])
+        code, r = self.select(
+            args, {"providers": providers}, "--pin", "copilot=auto", *extra, **kw
+        )
+        return code, r
+
+    def test_copilot_runs_on_its_one_enabled_provider(self) -> None:
+        other = copilot("acpRegistry_gemini_cli")
+        for providers, owner in (
+            ([copilot(NATIVE), copilot(REGISTRY, False)], NATIVE),
+            # The registry row's model list is cut short, as T3 returns it.
+            ([copilot(NATIVE, False), copilot(REGISTRY, omittedModels=18)], REGISTRY),
+            ([copilot(f"{REGISTRY}_2")], f"{REGISTRY}_2"),
+            ([other, copilot(NATIVE)], NATIVE),
+        ):
+            with self.subTest(owner=owner, rows=len(providers)):
+                code, r = self.copilot(providers)
+                self.assertEqual((code, r["skipped"]), (0, []))
+                (chosen,) = r["selected"]
+                self.assertEqual(
+                    (chosen["model"], chosen["provider_instance"]), ("auto", owner)
+                )
+
+    def test_copilot_without_one_enabled_provider_is_skipped_with_a_list(self) -> None:
+        off = "(Provider instance is disabled.)"
+        for providers, named in (
+            ([copilot(NATIVE), copilot(REGISTRY)], [NATIVE, REGISTRY, "more than one"]),
+            (
+                [copilot(NATIVE, False), copilot(REGISTRY, False)],
+                [f"{NATIVE} {off}", f"{REGISTRY} {off}"],
+            ),
+            # Every ACP agent shares the driver, so another one is not copilot.
+            ([copilot("acpRegistry_gemini_cli")], ["no matching provider"]),
+            ([copilot("acpRegistry_github_copilot_helper")], ["no matching provider"]),
+        ):
+            with self.subTest(named=named):
+                code, r = self.copilot(providers)
+                self.assertEqual((code, r["selected"], r["next"]), (0, [], None))
+                (skip,) = r["skipped"]
+                self.assertEqual(skip["status"], "provider_unavailable")
+                for text in named:
+                    self.assertIn(text, skip["detail"])
+
+    def test_copilot_provider_can_be_named(self) -> None:
+        relabelled = "acpRegistry_work_agent"
+        rows = [copilot(NATIVE), copilot(REGISTRY), copilot(relabelled)]
+        for owner in (NATIVE, REGISTRY, relabelled):
+            _, r = self.copilot(rows, "--provider-instance", f"copilot={owner}")
+            self.assertEqual(r["selected"][0]["provider_instance"], owner)
+        # Naming another agent's provider must not run it as copilot.
+        _, r = self.copilot(
+            [*rows, codex(["auto"])], "--provider-instance", "copilot=codex"
+        )
+        self.assertEqual(r["selected"], [])
+        self.assertEqual(r["skipped"][0]["status"], "provider_unavailable")
+
+    def test_copilot_model_missing_from_a_cut_listing_is_searched(self) -> None:
+        rows = [copilot(NATIVE, False), copilot(REGISTRY, omittedModels=18)]
+        code, r = self.copilot(rows, "--pin", "copilot=m1")
+        self.assertEqual(
+            (code, r["next"]["action"], r["next"]["provider_instance"]),
+            (3, "search", REGISTRY),
+        )
 
     def test_provider_unavailable_falls_through(self) -> None:
         self.assert_falls_through(

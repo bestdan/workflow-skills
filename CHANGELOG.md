@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.334.0] - 2026-12-27
+
+### Features
+
+- run copilot on T3 without naming its provider [#2225] (#2226) (7279633c)
+
 ## [2.333.0] - 2026-12-27
 
 ### Features
