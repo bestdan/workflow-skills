@@ -1930,6 +1930,27 @@ class LandedTests(CloseCase):
         reply = self.phase("close", "stop", *self.decide())
         self.assertIn("could not check that the fix landed", reply["reason"])
 
+    def test_a_failed_read_does_not_lose_the_decisions(self):
+        self.pushed()
+        self.world(fail=["pr view"])
+        reply = self.phase("close", "again", *self.decide())
+        self.assertIn("could not check that the fix landed", reply["reason"])
+        self.assertNotIn("--decisions", reply["next"])
+        self.world(fail=[])
+        self.phase("close", "ok")
+        self.assertEqual(self.outcome(), "completed")
+
+    def test_a_merge_after_a_partial_close_says_what_is_published(self):
+        fix = self.pushed()
+        self.world(fail_status=True)
+        self.phase("close", "again", *self.decide())
+        self.world(fail_status=False)
+        self.merge("a.py")
+        self.live(fix, state="MERGED")
+        reply = self.phase("close", "ok")
+        self.assertIn("already on the PR", reply["next"])
+        self.assertIn("STAMPED", reply["written"]["stamp"])
+
     def test_an_open_pr_with_another_head_is_refused(self):
         self.pushed()
         self.live("c" * 40)

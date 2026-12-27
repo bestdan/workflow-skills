@@ -3209,6 +3209,14 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
             decisions = kept["decisions"]
         if decisions != kept["decisions"]:
             kept = {"decisions": decisions, "done": {}, "stamped": stamped_before}
+    if decisions is not None:
+        # Before anything can ask for a rerun, which then need not name the file.
+        save_fields(run_id, close=kept)
+    already = (
+        "The evidence was already on the PR, and nothing more was published."
+        if stamped_before
+        else "Nothing was published."
+    )
     # Before the live head is checked, so a PR that merged goes to the recovery.
     line = command("close", "--run", run_id, *(["--declined"] if args.declined else []))
     if fix and landed(pr, fix, line):
@@ -3219,9 +3227,9 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
                 "ok",
                 run_id=run_id,
                 fix_commit=fix,
-                written={},
-                next=f"The PR is no longer open, and {pr['base_branch']} has the fix, so "
-                "nothing was published. Report that.",
+                written=kept["done"],
+                next=f"The PR is no longer open, and {pr['base_branch']} has the fix. "
+                f"{already} Report that.",
             ),
         )
     if decisions is None:
@@ -3237,8 +3245,7 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
                 "shadow landing.",
             ),
         )
-    save_fields(run_id, close=kept)
-    check_live(run_id, pr, fix, line)
+    check_live(run_id, pr, fix, line, kept["done"], already)
     failed = publish(run_id, pr, fix, kept, line)
     answer = closed(run_id, state, pr, fix, kept, failed, line)
     if failed:
@@ -3321,7 +3328,14 @@ def landed(pr: Dict[str, Any], fix: str, line: str) -> bool:
     return verdict == "landed"
 
 
-def check_live(run_id: str, pr: Dict[str, Any], fix: Optional[str], line: str) -> None:
+def check_live(
+    run_id: str,
+    pr: Dict[str, Any],
+    fix: Optional[str],
+    line: str,
+    written: Dict[str, str],
+    already: str,
+) -> None:
     """Refuse a PR that is not at the head this round leaves it at."""
     reason = guard("publish", {**pr, "head_sha": fix or pr["head_sha"]})
     if not reason:
@@ -3340,8 +3354,8 @@ def check_live(run_id: str, pr: Dict[str, Any], fix: Optional[str], line: str) -
             Done(
                 "ok",
                 run_id=run_id,
-                written={},
-                next="The PR has merged, so nothing was published. Report that.",
+                written=written,
+                next=f"The PR has merged. {already} Report that.",
             ),
         )
     if reason == "head-moved" and fix and not guard("publish", pr):
