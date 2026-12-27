@@ -25,7 +25,7 @@ is the absolute path of the folder that holds this file.
    worktree. Then spawn one fresh sub-agent that inherits none of this conversation. Give
    it the packet, the diff and step 8's judging rules, and ask for only the JSON array.
    Tell it to change no file, stage nothing and run no command that writes.
-2. **When it returns,** run the guard's `verify` with the same path. Exit 1 means drift:
+2. **When it returns,** if step 1 took a snapshot, run the guard's `verify` with the same path. Exit 1 means drift:
    report it without attribution and exclude unexpected edits from fixes. Report guard
    errors as unverified. Repeat this if the sub-agent runs again.
 3. **Save and validate the array.** Save the whole reply, unchanged, to a file outside the
