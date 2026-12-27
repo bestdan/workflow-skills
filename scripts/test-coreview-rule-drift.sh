@@ -484,7 +484,7 @@ else
   fail "rootless invocation did not exit 2"
 fi
 
-# And the docs must keep passing it. The script cannot enforce its own call
+# And the doc must keep passing it. The script cannot enforce its own call
 # sites, so assert them here — this is the half that actually stays fixed.
 #
 # Count, don't just match: two file-wide greps joined by && would pass a file
@@ -493,20 +493,17 @@ fi
 # documented form wraps the flag onto the next line) is what makes a
 # reintroduced bug fail, not merely a wholly removed flag.
 #
-# A `Bash(...)` line naming the script is a permission rule, not a call site —
-# SKILL.md's allowed-tools front-matter self-grants the pre-flight — so it is
-# excluded from the count. This mirrors coreview-rule-drift.py itself, which
-# only treats a string inside a ```json fence as a rule.
-for doc in "$ROOT/skills/co-review/references/written-steps.md" "$ROOT/commands/doctor.md"; do
-  calls=$(grep 'coreview-rule-drift\.py' "$doc" | grep -vc 'Bash(')
-  flagged=$(grep -A2 'coreview-rule-drift\.py' "$doc" \
-    | grep -c -- '--plugin-root "${CLAUDE_PLUGIN_ROOT}"')
-  if [ "$calls" -gt 0 ] && [ "$calls" -eq "$flagged" ]; then
-    pass "$(basename "$doc"): all $calls invocation(s) pass --plugin-root"
-  else
-    fail "$(basename "$doc"): $flagged of $calls invocation(s) pass --plugin-root"
-  fi
-done
+# A `Bash(...)` line naming the script is a permission rule, not a call site, so
+# it is excluded from the count.
+doc="$ROOT/commands/doctor.md"
+calls=$(grep 'coreview-rule-drift\.py' "$doc" | grep -vc 'Bash(')
+flagged=$(grep -A2 'coreview-rule-drift\.py' "$doc" \
+  | grep -c -- '--plugin-root "${CLAUDE_PLUGIN_ROOT}"')
+if [ "$calls" -gt 0 ] && [ "$calls" -eq "$flagged" ]; then
+  pass "$(basename "$doc"): all $calls invocation(s) pass --plugin-root"
+else
+  fail "$(basename "$doc"): $flagged of $calls invocation(s) pass --plugin-root"
+fi
 
 # --- 10. shared rules --------------------------------------------------------
 # The shared rules live in references/permissions.md. They are prefix rules
@@ -521,10 +518,7 @@ mkdir -p "$SPLUGIN/skills/co-review/references"
 cp "$ROOT/skills/co-review/references/permissions.md" \
   "$SPLUGIN/skills/co-review/references/permissions.md"
 
-SHARED_OK=(
-  "Bash(cat:*)" "Bash(date:*)" "Bash(gh pr diff:*)" "Bash(gh pr view:*)"
-  "Bash(git diff:*)" "Bash(git ls-remote:*)"
-)
+SHARED_OK=("Bash(cat:*)" "Bash(date:*)")
 
 run_shared() {
   OUT="$("$SCRIPT" --plugin-root "$SPLUGIN" --settings "$1" --json 2>&1)"
@@ -534,63 +528,46 @@ shared_count() { printf '%s' "$OUT" | jq ".shared.$1 | length"; }
 
 make_settings "$BASE/shared-ok.json" "${SHARED_OK[@]}"
 run_shared "$BASE/shared-ok.json"
-if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r '.shared.templates')" = "6" ] \
+if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r '.shared.templates')" = "2" ] \
   && [ "$(shared_count missing)" = "0" ] && [ "$(shared_count dead)" = "0" ]; then
   pass "the shipped shared rules cover every shared template"
 else
   fail "shipped shared rules did not cover their templates (rc=$RC): $OUT"
 fi
 
-# A missing shared rule is drift once co-review is set up at all.
-make_settings "$BASE/shared-missing.json" "${SHARED_OK[@]:0:5}"
+# A missing shared rule is drift once co-review is set up at all. The agy probe
+# rule marks it as set up; agy's own missing rule makes the exit code 1 on its
+# own, so assert on the shared result.
+make_settings "$BASE/shared-missing.json" "Bash(agy models)" "Bash(cat:*)"
 run_shared "$BASE/shared-missing.json"
-if [ "$RC" -eq 1 ] && [ "$(printf '%s' "$OUT" | jq -r '.shared.missing[0]')" = "Bash(git ls-remote:*)" ]; then
-  pass "a missing shared rule is reported MISSING and is drift"
+if [ "$(shared_count missing)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.shared.missing[0]')" = "Bash(date:*)" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r .shared.configured)" = "true" ]; then
+  pass "a missing shared rule is reported MISSING"
 else
   fail "a missing shared rule was not reported (rc=$RC): $OUT"
 fi
-
-# One diff source suffices: permissions.md says to add only the one you use.
-make_settings "$BASE/shared-onediff.json" \
-  "Bash(cat:*)" "Bash(date:*)" "Bash(gh pr view:*)" "Bash(git diff:*)" \
-  "Bash(git ls-remote:*)"
-run_shared "$BASE/shared-onediff.json"
-if [ "$RC" -eq 0 ] && [ "$(shared_count missing)" = "0" ]; then
-  pass "git diff alone satisfies the diff-source pair"
+TEXT="$("$SCRIPT" --plugin-root "$SPLUGIN" --settings "$BASE/shared-missing.json" 2>&1)"
+if grep -q '^shared: 1/2 required rules covered' <<<"$TEXT" \
+  && grep -qF '  MISSING    Bash(date:*)' <<<"$TEXT"; then
+  pass "the text report counts and names the missing shared rule"
 else
-  fail "a single diff source reported missing (rc=$RC): $OUT"
+  fail "the text report did not name the missing shared rule: $TEXT"
 fi
 
-# With neither diff source covered, the text report names the pair once as
-# alternatives, so the operator is not told to add both.
-make_settings "$BASE/shared-nodiff.json" \
-  "Bash(cat:*)" "Bash(date:*)" "Bash(gh pr view:*)" "Bash(git ls-remote:*)"
-TEXT="$("$SCRIPT" --plugin-root "$SPLUGIN" --settings "$BASE/shared-nodiff.json" 2>&1)"
-if [ "$(grep -c '^  MISSING ' <<<"$TEXT")" = "1" ] \
-  && grep -q 'one suffices' <<<"$TEXT" \
-  && grep -q '^shared: 4/5 required rules covered' <<<"$TEXT"; then
-  pass "an uncovered diff-source pair is reported once, as alternatives"
+# The other prefix spelling approves the command too, so it is coverage. A rule
+# ending mid-token approves nothing.
+make_settings "$BASE/shared-space.json" "Bash(agy models)" "Bash(cat *)" "Bash(date *)"
+run_shared "$BASE/shared-space.json"
+if [ "$(shared_count missing)" = "0" ]; then
+  pass "Bash(cat *) and Bash(date *) cover the shared templates"
 else
-  fail "the diff-source pair was not reported as alternatives: $TEXT"
+  fail "a space-star rule was not counted as coverage (rc=$RC): $OUT"
 fi
-
-# A broader rule approves the command too, so it is coverage. One ending
-# mid-token approves nothing.
-make_settings "$BASE/shared-broad.json" "Bash(agy models)" \
-  "Bash(cat:*)" "Bash(date:*)" "Bash(gh:*)" "Bash(git *)"
-run_shared "$BASE/shared-broad.json"
-# The agy probe rule keeps this a configured machine; agy's own missing rule
-# makes the exit code 1, so assert on the shared result directly.
-if [ "$(printf '%s' "$OUT" | jq -r .shared.configured)" = "true" ] \
-  && [ "$(shared_count missing)" = "0" ]; then
-  pass "broader Bash(gh:*) and Bash(git *) rules cover the shared templates"
-else
-  fail "a broader rule was not counted as coverage (rc=$RC): $OUT"
-fi
-make_settings "$BASE/shared-midtoken.json" "${SHARED_OK[@]:0:5}" "Bash(git ls-remot:*)"
+make_settings "$BASE/shared-midtoken.json" "Bash(agy models)" "Bash(cat:*)" "Bash(dat:*)"
 run_shared "$BASE/shared-midtoken.json"
-if [ "$RC" -eq 1 ] && [ "$(shared_count missing)" = "1" ]; then
-  pass "a rule ending mid-token (Bash(git ls-remot:*)) is not coverage"
+if [ "$(shared_count missing)" = "1" ]; then
+  pass "a rule ending mid-token (Bash(dat:*)) is not coverage"
 else
   fail "a mid-token rule was counted as coverage (rc=$RC): $OUT"
 fi
@@ -633,13 +610,12 @@ else
 fi
 
 # An exact rule approves only the bare command, and co-review always passes
-# arguments (`git ls-remote origin`), so it covers no shared template. The
+# arguments (`date +%s`), so it covers no shared template. The
 # reviewer probe rule marks co-review as set up, making the gap drift.
 make_settings "$BASE/shared-exact.json" "Bash(agy models)" \
-  "Bash(cat)" "Bash(date)" "Bash(gh pr diff)" "Bash(gh pr view)" "Bash(git diff)" \
-  "Bash(git ls-remote)"
+  "Bash(cat)" "Bash(date)"
 run_shared "$BASE/shared-exact.json"
-if [ "$RC" -eq 1 ] && [ "$(shared_count missing)" = "6" ]; then
+if [ "$RC" -eq 1 ] && [ "$(shared_count missing)" = "2" ]; then
   pass "exact rules cover no shared template"
 else
   fail "exact rules were counted as coverage (rc=$RC): $OUT"
@@ -650,18 +626,23 @@ fi
 make_settings "$BASE/shared-revonly.json" "Bash(agy models)"
 run_shared "$BASE/shared-revonly.json"
 if [ "$RC" -eq 1 ] && [ "$(printf '%s' "$OUT" | jq -r .shared.configured)" = "true" ] \
-  && [ "$(shared_count missing)" = "6" ]; then
+  && [ "$(shared_count missing)" = "2" ]; then
   pass "a configured reviewer with no shared rule reports every shared template"
 else
   fail "a reviewer-only setup did not report the shared rules (rc=$RC): $OUT"
 fi
 
-# --- 11. every plugin script co-review runs is granted by the skill ---------
+# --- 11. every plugin script a Claude lead runs is granted by the skill -----
 # No settings rule can approve a plugin script: the quoted path is one shell
 # token carrying the version, and the matcher only compares whole tokens. So
 # each invocation must have an `allowed-tools` entry in SKILL.md whose prefix
 # is exactly the invocation's program and path. A script added without one is
 # denied silently under `--non-interactive`.
+#
+# BY_HAND lists the exceptions: scripts the driver runs for a Claude lead and
+# only a Codex lead types, from written-steps.md and the references it links.
+# Codex does not read `allowed-tools`, so a grant would help no one. SKILL.md
+# itself may name none of them, and an entry with no invocation left is stale.
 #
 # Every reference to a plugin script is extracted with whatever single word
 # precedes it, quoted or not. An unquoted path or a `bash …` prefix is a form no
@@ -671,23 +652,50 @@ fi
 # backtick the path to fix it.
 
 SKILL_MD="$ROOT/skills/co-review/SKILL.md"
-invocations=$(grep -ohE \
-  '([A-Za-z0-9_./-]+ )?"?\$\{CLAUDE_PLUGIN_ROOT\}/scripts/[A-Za-z0-9_.-]+\.(sh|py)"?' \
+BY_HAND="await-pr-review.sh co-review-args.py co-review-carry.py
+co-review-evidence.py co-review-record-inputs.py co-review-route.py
+co-review-snapshot.py co-review-stamp.py co-review-status.py
+co_review_verdicts.py coreview-config-dir.sh coreview-dispatch.py
+coreview-pr-guard.py coreview-preflight.sh diff-anchor-check.py
+pr-complexity.py pr-fix-guard.sh"
+INVOCATION_RE='([A-Za-z0-9_./-]+ )?"?\$\{CLAUDE_PLUGIN_ROOT\}/scripts/[A-Za-z0-9_.-]+\.(sh|py)"?'
+invocations=$(grep -ohE "$INVOCATION_RE" \
   "$SKILL_MD" "$ROOT"/skills/co-review/reviewers/*.md \
   "$ROOT"/skills/co-review/references/*.md | sort -u)
-ungranted=0
+in_skill=$(grep -ohE "$INVOCATION_RE" "$SKILL_MD" | sort -u)
+bad=0
+granted=0
+used=" "
 while IFS= read -r inv; do
   [ -n "$inv" ] || continue
-  if ! grep -qxF "  - Bash($inv:*)" "$SKILL_MD"; then
+  name=${inv##*/}
+  name=${name%\"}
+  if grep -qxF "  - Bash($inv:*)" "$SKILL_MD"; then
+    granted=$((granted + 1))
+    if grep -qwF -- "$name" <<<"$BY_HAND"; then
+      fail "BY_HAND lists a script SKILL.md grants: $name"
+      bad=$((bad + 1))
+    fi
+  elif grep -qwF -- "$name" <<<"$BY_HAND" && ! grep -qxF -- "$inv" <<<"$in_skill"; then
+    used="$used$name "
+  else
     fail "no allowed-tools grant in SKILL.md (unquoted, other interpreter, or missing) for: $inv"
-    ungranted=$((ungranted + 1))
+    bad=$((bad + 1))
   fi
 done <<EOF
 $invocations
 EOF
-count=$(printf '%s\n' "$invocations" | grep -c .)
-if [ "$ungranted" -eq 0 ] && [ "$count" -gt 0 ]; then
-  pass "all $count plugin-script invocations have an allowed-tools grant"
+for name in $BY_HAND; do
+  case "$used" in
+    *" $name "*) ;;
+    *)
+      fail "BY_HAND lists a script no file runs any more: $name"
+      bad=$((bad + 1))
+      ;;
+  esac
+done
+if [ "$bad" -eq 0 ] && [ "$granted" -gt 0 ]; then
+  pass "every plugin-script invocation is granted ($granted) or typed only by a Codex lead"
 fi
 
 # --- 12. --teardown: live, stale-version, and absent teardown rules ---------

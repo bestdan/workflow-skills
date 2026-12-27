@@ -545,8 +545,8 @@ class SkillGuardTests(unittest.TestCase):
         )
 
     def test_scope_rechecks_even_without_reviewers_and_scores_saved_diff(self):
-        skill = (SKILL_DIR / "SKILL.md").read_text()
-        scope = re.search(r"(?ms)^6\. .*?(?=^7\. )", skill)
+        steps = (SKILL_DIR / "references" / "written-steps.md").read_text()
+        scope = re.search(r"(?ms)^### Step 6: .*?(?=^### )", steps)
         self.assertIsNotNone(scope)
         assert scope is not None
         self.assertRegex(

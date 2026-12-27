@@ -79,7 +79,8 @@
 #                       `none` stops.
 #   cwd unknown         default: stops, because step 12 pushes the current
 #                       branch and the tree was never established. local and
-#                       post warn (cwd-unknown); nothing is pushed there.
+#                       post warn (cwd-unknown); nothing is pushed there. post
+#                       warns the same way outside any git checkout.
 #   freshness stale     stops when attended. Unattended it warns (stale): the
 #                       auto-pilot caller runs its own freshness gate.
 #   freshness unknown   warns (freshness-unknown).
@@ -273,7 +274,11 @@ case "$rc" in
     fi
     add_warn cwd-unknown
     ;;
-  *) sibling_failed preflight-cwd.sh ;;
+  *)
+    # Post mode reads nothing from the tree, so it may start outside a checkout.
+    if [ "$mode" != post ]; then sibling_failed preflight-cwd.sh; fi
+    add_warn cwd-unknown
+    ;;
 esac
 
 # --- freshness --------------------------------------------------------------

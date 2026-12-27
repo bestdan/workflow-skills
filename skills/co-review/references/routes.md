@@ -20,7 +20,7 @@ Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
 (true when more model IDs may exist). A host without a catalog passes `--no-catalog` in place of `--capabilities` and
 `--catalog`; an unverified `ok` permits an attempt with the returned pin.
 
-For a round that `prepare` did not hand to the written steps, `co-review-round.py launch` makes the calls in
+In a round `prepare` started, `co-review-round.py launch` makes the calls in
 the next two sections. Give it `--route` and the host's catalog, saved to a file as
 `--catalog`, or `--no-catalog`. It asks for a lookup or an approval when it needs one,
 and each entry it returns names the command to run if the host refuses that launch.
@@ -132,15 +132,13 @@ this, not by hand:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run_id> --child <child id> --reviewer <name> [--attempt <n>]
 ```
 
-- `--child` is a T3 child's thread ID, or the agent ID of a Claude sub-agent such as
-  `book`. Run it unsandboxed for a T3 child;
-  a Claude sub-agent's reply can be read sandboxed.
+- `--child` is the T3 child's thread ID. Run it unsandboxed.
 - `ok` wrote `<name>.<run_id>.out` in `~/.claude/co-review-input`. Classify that.
 - `again` saved nothing. Do what `next` says.
 - If a permission check refuses the command, report that. Never copy the reply another way:
   record the reviewer as failed with that reason.
-- **Any other child**, such as a Codex sub-agent: save the completed text to that file
-  yourself. A Codex lead still uses the command for its T3 children.
+- **A Codex sub-agent** has no such command yet: save its completed text to that file
+  yourself.
 
 ## Recording the outcome
 

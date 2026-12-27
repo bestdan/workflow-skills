@@ -18,6 +18,8 @@ Usage:
       [--attempt <n>] [--model <model>]
   co-review-round.py fix-check --run <id> [--decisions <file>] [--with-edits]
   co-review-round.py push --run <id> [--commit <sha>]
+  co-review-round.py post --run <id> [--decisions <file> | --approved
+      [--event <event>] [--comment-requested-by-user]]
   co-review-round.py close --run <id> (--decisions <file> | --declined)
   co-review-round.py abort --run <id> --reason <text>
   co-review-round.py next (--run <id> | --pr <number or URL>)
@@ -25,8 +27,8 @@ Usage:
       (--reviewer <name> | --reconciler) [--attempt <n>]
 
 Run every phase from the session's own checkout. `prepare`, `launch`,
-`collect`, `record`, `fix-check`, `push`, `close` and `abort` need the network, so
-run them outside the sandbox; `next` only reads. `save-reply` needs to be outside it only for a T3 child.
+`collect`, `record`, `fix-check`, `push`, `post`, `close` and `abort` need the
+network, so run them outside the sandbox; `next` only reads. `save-reply` needs to be outside it only for a T3 child.
 
 The last output line is one JSON object:
 
@@ -50,10 +52,12 @@ prepare
     read-only       the PR's branch is not checked out here, or --read-only was given.
                     Nothing is published, and the round ends after `record`.
     github-actions  a PR that GitHub Actions opened. It is stamped, and never edited.
-  The last two never trust this checkout, which is not at the PR's head. They read
-  the diff by its two commits, and `files` holds the PR's files at the head.
-  --post comes back `ok` with `handed_to`, the section of
-  references/written-steps.md to continue from.
+    post            --post: someone else's PR. It ends with one review on the PR, and
+                    nothing goes there before the owner approves that review.
+  The last three never trust this checkout, which is not at the PR's head. They read
+  the diff by its two commits, and `files` holds the PR's files at the head. A --post
+  round can run where the PR's repository is not checked out. It then has no `files`,
+  and reviews from the diff alone.
   A `--local` round reviews the working tree against its merge base with --base:
   tracked changes, committed or not, and untracked files. It has no PR, bot,
   stamp or status, so the later phases skip them, and compare the tree with the
@@ -130,7 +134,8 @@ record
   ledger call also checks the round, so when it fails that check, or is cut off,
   nothing is published yet and the answer has no `failed`. A rerun makes only the
   writes that are missing. `ok` means the ledger has the round.
-  A read-only round writes only the ledger, and `ok` ends it.
+  A read-only round writes only the ledger, and `ok` ends it. A --post round also
+  writes only the ledger here: its stamp waits for `close`.
   Once the ledger write has been tried, the grades cannot change.
   --child, --attempt
               as for `save-reply`.
@@ -149,7 +154,8 @@ fix-check
                 marked `fixed` there is nothing to edit, and the guard runs only
                 to see whether a fix that `push` allowed was withdrawn.
                 Only default and local rounds have fixes. In the others this gives the
-                verdict, and `fixed` is refused.
+                verdict, and `fixed` is refused. For a --post round it also gives the
+                `event` that the review would have.
   --with-edits  the round's own edits are there. Use it before staging and before
                 each later batch. The answer's `changes` shows what changed. For a
                 --local round, `commit` and `leave` list the files edited since
@@ -163,6 +169,23 @@ push
   --commit    the fix commit. Without it, the checkout's HEAD. The guard refuses one
               that is not a single commit on the reviewed head.
 
+post
+  Builds the one review of a --post round, and hands back the exact command that posts
+  it. It posts nothing: the agent runs that line under its normal approval. A comment
+  on a line outside the diff would make GitHub refuse the whole review, so those go
+  into the body. The first call answers `ask` with the review to show the owner. Only
+  --approved gives the command, after the PR guard has passed again. An unattended
+  round has nobody to ask, and gets the command at once. With neither flag it answers
+  for the review it already has.
+  --decisions  a JSON object:
+                 findings   as for `close`, each now `posted` or `dropped`
+                 body       the review's text, for the PR's author
+                 comments   [{path, line, body}], by line in the new file, or []
+                 coverage   the Coverage line, which ends the body
+  --approved   the owner approved the review that the last call showed.
+  --event      APPROVE, REQUEST_CHANGES or COMMENT, when the owner changed the verdict.
+               COMMENT also needs --comment-requested-by-user.
+
 close
   Ends the round. It checks that a pushed fix landed, then that the PR is still at
   the head this round left, builds the final evidence, stamps the PR with it and
@@ -170,6 +193,8 @@ close
   with `failed` made what it could, and a rerun makes only what is missing. Answers
   are remembered, so a rerun needs no --decisions. A GitHub Actions round whose
   coverage failed ends with no final evidence. A read-only round has no `close`.
+  A --post round takes no --decisions here. `close` looks for the review on the PR,
+  then stamps the PR.
   --decisions  a JSON object:
                  findings             every graded finding, in the grades' order, as
                                       {verdict, disposition, decoration}
@@ -267,18 +292,22 @@ PR_FIELDS = (
     "title,body,files,additions,deletions,baseRefName,baseRefOid,"
     "headRefName,headRefOid,number,url"
 )
-SECTIONS = {
-    "post": "Posting a review",
-}
 # The rounds that run here, and the phases that each has no use for.
 UNUSED = {
-    "default": (),
-    "local": (),
-    "read-only": ("push", "close"),
-    "github-actions": ("push",),
+    "default": ("post",),
+    "local": ("post",),
+    "read-only": ("push", "post", "close"),
+    "github-actions": ("push", "post"),
+    "post": ("push",),
 }
 # The rounds with this checkout at the reviewed head. Only they can fix anything.
 EDITS = ("default", "local")
+# The rounds whose `record` writes the ledger and nothing else.
+LEDGER_ONLY = ("local", "read-only", "post")
+# What a --post round is told when this checkout is not of the PR's repository.
+NO_FILES = (
+    "This checkout is not the PR's repository: read the change from the diff alone."
+)
 # How `close` ends a round.
 CLOSED = ("completed", "declined")
 # Seconds the bot has once `prepare` is done, by whether the round is attended.
@@ -298,6 +327,7 @@ def load(name: str) -> Any:
     return module
 
 
+anchor_script = load("diff-anchor-check")
 args_script = load("co-review-args")
 classify_script = load("coreview_classify")
 dispatch_script = load("coreview-dispatch")
@@ -407,7 +437,8 @@ def require_guard(
     reason = guard(phase, pr)
     if reason:
         step = f"Report the reason. The ways to continue are in {GUARDS}."
-        if attended and not args.read_only:
+        # `prepare` refuses --read-only beside --post.
+        if attended and not args.read_only and pr["mode"] != "post":
             step += (
                 " If the user chooses the read-only review, run: "
                 f"{rerun(args, '--read-only')}"
@@ -542,11 +573,13 @@ def cwd_repo() -> str:
     )
 
 
-def find_pr(given: Optional[str], attended: bool) -> Tuple[str, str]:
-    """The repo and number of the PR to review."""
+def find_pr(given: Optional[str], attended: bool, anywhere: bool) -> Tuple[str, str]:
+    """The repo and number of the PR to review: in this checkout's repo, or `anywhere`."""
     url = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", given or "")
     if url:
         repo, number = url.groups()
+        if anywhere:
+            return repo, number
         here = sorted(set(github_remotes().values())) or [cwd_repo()]
         if repo.lower() not in {name.lower() for name in here}:
             stop(
@@ -592,7 +625,9 @@ def preflight(
     """Run the pre-flights. Returns `proceed` or `review-read-only`, and warnings."""
     base = pr["base_branch"]
     argv = ["--mode", "local", "--base", base]
-    if not is_local(pr):
+    if pr["mode"] == "post":
+        argv = ["--mode", "post", "--pr", str(pr["pr"]), "--repo", pr["repo"]]
+    elif not is_local(pr):
         argv = ["--mode", "default", "--head", pr["head_branch"]]
         argv += ["--head-sha", pr["head_sha"], "--base", base]
         remotes = github_remotes()
@@ -711,6 +746,12 @@ def read_diff(pr: Dict[str, Any]) -> bytes:
     return diff
 
 
+def has_repo(pr: Dict[str, Any]) -> bool:
+    """Whether this checkout is of the PR's repository. Only --post allows another."""
+    names = {name.lower() for name in github_remotes().values()}
+    return pr["mode"] != "post" or pr["repo"].lower() in names
+
+
 def capture(pr: Dict[str, Any], raw: str) -> str:
     """Save the PR's files at its head, and touch no branch and no checkout."""
     commit, repo = pr["head_sha"], pr["repo"]
@@ -750,22 +791,15 @@ def prepare(args: argparse.Namespace) -> NoReturn:
             next="Ask that, then run `prepare` again without the flag the user drops.",
         )
     attended = not resolved["flags"]["non_interactive"]
-    if args.read_only and (resolved["mode"] in (*SECTIONS, "local") or not attended):
+    if args.read_only and (resolved["mode"] in ("post", "local") or not attended):
         stop(
             "--read-only is for a PR and a user who is here to read the report. It "
             "goes with none of --local, --post and --non-interactive"
         )
     if resolved["mode"] == "local":
         prepare_local(args, config, resolved)
-    if resolved["mode"] in SECTIONS:
-        section = SECTIONS[resolved["mode"]]
-        raise Done(
-            "ok",
-            handed_to=section,
-            next=f'Continue from "{section}" in {WRITTEN_STEPS}.',
-        )
-
-    repo, number = find_pr(resolved["flags"]["pr"], attended)
+    post = resolved["mode"] == "post"
+    repo, number = find_pr(resolved["flags"]["pr"], attended, anywhere=post)
     details = gh(
         f"{repo}#{number}",
         *("pr", "view", number, "--repo", repo, "--json", PR_FIELDS),
@@ -784,8 +818,9 @@ def prepare(args: argparse.Namespace) -> NoReturn:
     }
     require_guard("prepare", pr, args, attended)
     warnings: List[str] = []
-    if pr["mode"] == "default":
-        # The other two leave this checkout out of the review.
+    if pr["mode"] in ("default", "post"):
+        # The other two leave this checkout out of the review. So does --post, but its
+        # pre-flight has warnings about the PR.
         action, warnings = preflight(args, pr, attended)
         if action == "review-read-only":
             pr["mode"] = "read-only"
@@ -807,16 +842,17 @@ def prepare(args: argparse.Namespace) -> NoReturn:
     metadata = save_private(f"round.{run_id}.pr.json", details.encode())
     raw = save_private(f"round.{run_id}.diff", diff)
     pinned = {}
-    if pr["mode"] != "default":
+    if pr["mode"] != "default" and has_repo(pr):
         folder = capture(pr, raw)
         pinned = {"capture": folder, "files": f"{folder}/files"}
     saved = start_record(
         *(args, state, pr, config, raw, attended),
         *(f"--pr={number}", f"--metadata={metadata}"),
-        *(["--github-actions"] if pr["mode"] == "github-actions" else []),
+        *([f"--{pr['mode']}"] if pr["mode"] in ("github-actions", "post") else []),
     )
 
-    said = {} if read_only else {"status": start_status(run_id, state, pr)}
+    silent = read_only or post
+    said = {} if silent else {"status": start_status(run_id, state, pr)}
     state["bot_deadline"] = int(time.time()) + BOT_WAIT[attended]
     finish_prepare(
         args,
@@ -833,6 +869,8 @@ def prepare(args: argparse.Namespace) -> NoReturn:
             " This checkout is not at the PR's head: read the PR's files only from "
             "`files`."
             if pinned
+            else f" {NO_FILES}"
+            if post
             else ""
         ),
     )
@@ -1029,8 +1067,11 @@ def edited_since(state: Dict[str, Any]) -> List[str]:
 def answer_config(args: argparse.Namespace, config: Optional[Path]) -> Dict[str, Any]:
     """Settle a missing reviewer config with the owner's answer, or ask for it."""
     if config is None:
-        # There is no main checkout to save an answer in, so take the defaults.
-        return resolve_args(None, args.argv, attended=False)
+        # There is no main checkout to save an answer in, so take the defaults. The
+        # owner is still here, and a --post round must still ask them.
+        resolved = resolve_args(None, args.argv, attended=False)
+        resolved["interactive"] = True
+        return resolved
     if args.reviewers is None:
         known = ", ".join(args_script.BUILTINS)
         raise Done(
@@ -1314,6 +1355,17 @@ def next_step(args: argparse.Namespace) -> NoReturn:
             "`fix-check` passed, so the checkout may hold this round's edits. Compare "
             "them with the findings, and go on from step 10 of SKILL.md. For the "
             f"grades, run: {record_line(args.run, state['record'])}"
+        )
+    elif "review" in state:
+        step = (
+            "`post` has built the review"
+            + (
+                " and given the command that posts it. If it was posted, run "
+                f"{command('close', '--run', args.run)} If not,"
+                if state["review"]["given"]
+                else ", which waits for the owner. To show it again,"
+            )
+            + f" run this from the checkout: {command('post', '--run', args.run)}"
         )
     elif "record" in state["phases"]:
         step = (
@@ -1686,7 +1738,7 @@ def run_phase(
             if done.answer["result"] != "stop":
                 raise
             posted, why = end_round(args.run, done.answer["reason"])
-            graded = args.phase in ("fix-check", "push", "close")
+            graded = args.phase in ("fix-check", "push", "post", "close")
             raise Done(
                 "stop",
                 reason=done.answer["reason"],
@@ -2352,6 +2404,16 @@ def child_entry(
     }
 
 
+def reading(pr: Dict[str, Any]) -> str:
+    """Where to read the PR's files, when that is not this checkout. Else ""."""
+    if "files" in pr:
+        return (
+            f"This checkout is not at the PR's head. The PR's files are in {pr['files']}: "
+            "read them only from there."
+        )
+    return NO_FILES if pr["mode"] == "post" else ""
+
+
 def subject(pr: Dict[str, Any]) -> str:
     if is_local(pr):
         return "the working tree, with its uncommitted changes and untracked files,"
@@ -2375,10 +2437,10 @@ def book_entry(
         f"Review the diff at {plan['input']['reviewer_diff']}.\n"
         f"It is {subject(pr)} in {pr['repo']}. Its base is {pr['base_branch']} at "
         f"{pr['base_sha']}.\nInclude the `Rules read:` line."
+        + (f"\n{reading(pr)}" if reading(pr) else "")
         + (
-            f"\nThis checkout is not at the PR's head. The PR's files are in "
-            f"{pr['files']}: read them only from there."
-            if "files" in pr
+            "\nYour findings go to someone else's PR, as suggestions to its author."
+            if pr["mode"] == "post"
             else ""
         ),
     )
@@ -2526,7 +2588,7 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
                 }
             )
     built = plan.get("input", {})
-    files = state["phases"]["prepare"]["answer"].get("files")
+    where = reading(state["phases"]["prepare"]["answer"])
     new = any("started" not in entry for entry in launches)
     raise Done(
         "ok",
@@ -2549,7 +2611,7 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
             if new
             else "Go to step 6 of SKILL.md, and write your own review."
         )
-        + (f" Read the PR's files only from {files}." if files else "")
+        + (f" {where}" if where else "")
         + " Step 8 fills in and runs `collect`.",
     )
 
@@ -3005,12 +3067,7 @@ def packet_text(
     state: Dict[str, Any], labels: Dict[str, str], sources: Dict[str, List[str]]
 ) -> str:
     pr = state["phases"]["prepare"]["answer"]
-    where = f"The repository is {state['checkout']}."
-    if "files" in pr:
-        where = (
-            f"The PR's files at that commit are in {pr['files']}. Read them only from "
-            "there: this checkout is not at that commit."
-        )
+    where = reading(pr) or f"The repository is {state['checkout']}."
     parts = [
         "# Findings to judge\n",
         f"The diff is {pr['raw']}: {subject(pr)} in {pr['repo']}, {pr['head_sha']} "
@@ -3042,7 +3099,8 @@ def hand_to_reconciler(
     body = packet_text(state, kept["labels"], sources)
     packet = replace_private(f"reconciler-input.{run_id}.md", body.encode())
     code, _, err = script("tree-drift-guard.sh", "snapshot", tree_snapshot(run_id))
-    if code != 0:
+    # A --post round can run outside a checkout, with no tree to guard. `record` says so.
+    if code != 0 and state["checkout"]:
         raise record.InputError(f"could not snapshot the tree: {last_line(err)}")
     rules = SCRIPTS.parent / "agents" / "co-review-reconciler.md"
     rows = {**kept["results"], **({} if is_local(pr) else {BOT: kept["bot"]})}
@@ -3054,7 +3112,14 @@ def hand_to_reconciler(
             "subagent_type": "workflow-skills:co-review-reconciler",
             "prompt": f"Judge the findings in {packet}. Read all of it, and the diff it "
             f"names. Follow the rules in {rules}. You are read-only: change no file, and "
-            "open nothing else in the packet's folder. Return only the whole JSON "
+            "open nothing else in the packet's folder. "
+            + (
+                "The findings will be posted on someone else's PR, so word each "
+                "`recommended_fix` as a suggestion to its author. "
+                if pr["mode"] == "post"
+                else ""
+            )
+            + "Return only the whole JSON "
             f"array, in one final message.\n\n{MARKER} run={run_id} role=reconciler "
             "attempt=1",
             "record": command("record", "--run", run_id, "--child", "ID"),
@@ -3184,12 +3249,29 @@ def actions_pins(pr: Dict[str, Any]) -> List[str]:
     return ["--github-actions", pr["head_branch"], pr["base_sha"]]
 
 
+def stamp_head(run_id: str, pr: Dict[str, Any], done: Dict[str, str]) -> Dict[str, str]:
+    """Stamp the PR at the reviewed head. Returns why it failed, if it did."""
+    code, out, err = script(
+        "co-review-stamp.py",
+        *(f"--repo={pr['repo']}", f"--pr={pr['pr']}"),
+        *actions_pins(pr),
+        f"--head={pr['head_sha']}",
+        f"--expect-current-head={pr['head_sha']}",
+        f"--expect-base-branch={pr['base_branch']}",
+        f"--summary={round_summary(run_id)}",
+    )
+    if code != 0:
+        return {"stamp": last_line(err) or f"co-review-stamp.py exited {code}"}
+    # A duplicate stamp that could not be deleted is a warning beside it.
+    done["stamp"] = " ".join(filter(None, (last_line(out), last_line(err))))
+    return {}
+
+
 def write_out(run_id: str, pr: Dict[str, Any], kept: Dict[str, Any]) -> Dict[str, str]:
     """Make the writes that are missing. Returns why each one that failed did."""
     done = kept["done"]
     failed = {}
     which = [] if is_local(pr) else [f"--pr={pr['pr']}"]
-    target = [f"--repo={pr['repo']}", *which]
     if "ledger" not in done:
         before, kept["graded"] = kept["graded"], True
         save_record(run_id, kept)
@@ -3219,23 +3301,10 @@ def write_out(run_id: str, pr: Dict[str, Any], kept: Dict[str, Any]) -> Dict[str
                 "abort the round.",
             )
         save_record(run_id, kept)
-    if pr["mode"] in ("local", "read-only"):
+    if pr["mode"] in LEDGER_ONLY:
         return failed
     if "stamp" not in done:
-        code, out, err = script(
-            "co-review-stamp.py",
-            *target,
-            *actions_pins(pr),
-            f"--head={pr['head_sha']}",
-            f"--expect-current-head={pr['head_sha']}",
-            f"--expect-base-branch={pr['base_branch']}",
-            f"--summary={round_summary(run_id)}",
-        )
-        if code == 0:
-            # A duplicate stamp that could not be deleted is a warning beside it.
-            done["stamp"] = " ".join(filter(None, (last_line(out), last_line(err))))
-        else:
-            failed["stamp"] = last_line(err) or f"co-review-stamp.py exited {code}"
+        failed.update(stamp_head(run_id, pr, done))
         save_record(run_id, kept)
     if "status" not in done:
         blocked = guard("publish", pr)
@@ -3305,7 +3374,9 @@ def recorded(
         "Go on with step 9 of SKILL.md. The array in `findings` holds the grades. Write "
         "your decisions on them to a file, and run `fix_check` with it."
     )
-    if pr["mode"] not in EDITS:
+    if pr["mode"] == "post":
+        onward += " This round fixes nothing: mark what you would post `deferred`."
+    elif pr["mode"] not in EDITS:
         onward += " This round fixes nothing: mark what you would fix `deferred`."
     if kept["tree"] != "unchanged":
         onward += (
@@ -3321,11 +3392,12 @@ def recorded(
         coverage=state["phases"]["collect"]["answer"]["coverage"],
         written=kept["done"],
         fix_check=command("fix-check", "--run", run_id, "--decisions", "FILE"),
-        **(
-            {}
-            if pr["mode"] == "read-only"
-            else {"close": command("close", "--run", run_id, "--decisions", "FILE")}
-        ),
+        # The phase that takes the round's last decisions, where there is one.
+        **{
+            phase: command(phase, "--run", run_id, "--decisions", "FILE")
+            for phase in (["post"] if pr["mode"] == "post" else ["close"])
+            if phase not in UNUSED[pr["mode"]]
+        },
         **{key: pr[key] for key in pins if key in pr},
         **(
             {
@@ -3348,6 +3420,8 @@ DECISIONS = (
     *("findings", "recommendation", "consult_calls", "verification_open"),
     *("post_release", "applied_behavioural"),
 )
+# The same for a --post round, where `post` reads the rest.
+REVIEW = ("findings", "body", "comments", "coverage")
 # Blocks on where the fixes would be pushed. The PR and its review still stand.
 NO_TARGET = (
     *("default-branch", "unknown-default-branch", "wrong-upstream"),
@@ -3379,9 +3453,10 @@ def require_grades(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     same_round(run_id, state)
     kept = state.get("record", {})
     pr: Dict[str, Any] = state["phases"]["prepare"]["answer"]
-    # A write that keeps failing does not hold the round: `record` said to go on. A
-    # local round has only the ledger's, and `graded` says that it was tried.
-    if not kept.get("done") and not (is_local(pr) and kept.get("graded")):
+    # A write that keeps failing does not hold the round: `record` said to go on. Where
+    # the ledger's is the only one, `graded` says that it was tried.
+    tried = pr["mode"] in LEDGER_ONLY and kept.get("graded")
+    if not kept.get("done") and not tried:
         again(
             "`record` has not finished",
             f"Run it first: {record_line(run_id, kept)}"
@@ -3391,13 +3466,15 @@ def require_grades(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     return pr
 
 
-def read_decisions(run_id: str, given: str) -> Dict[str, Any]:
+def read_decisions(
+    run_id: str, given: str, keys: Sequence[str] = DECISIONS
+) -> Dict[str, Any]:
     """The decisions file, once its findings are the graded ones, in their order."""
     try:
         data = evidence_script.read_build_input(Path(given))
         if not isinstance(data, dict) or "findings" not in data:
             raise ValueError("expected an object with `findings`")
-        extra = sorted(set(data) - set(DECISIONS))
+        extra = sorted(set(data) - set(keys))
         if extra:
             raise ValueError(f"unknown key {', '.join(extra)}")
         evidence_script.validate_findings(data["findings"], final=True)
@@ -3430,23 +3507,33 @@ def verdict_only(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         again("`record` has not finished", f"See its command: {next_line(run_id)}")
     if args.with_edits or not args.decisions:
         again(f"a {mode} round edits nothing", f"For the verdict, run: {line}")
-    findings = read_decisions(run_id, args.decisions)["findings"]
+    posting = mode == "post"
+    keys = REVIEW if posting else DECISIONS
+    findings = read_decisions(run_id, args.decisions, keys)["findings"]
     if any(f["disposition"] in ("fixed", "posted") for f in findings):
         raise record.InputError(
-            f"cannot use {args.decisions}: a {mode} round fixes and posts nothing. Mark "
-            "what you would fix `deferred`"
+            f"cannot use {args.decisions}: "
+            + (
+                "nothing is posted yet, and a post round fixes nothing. Mark what you "
+                "would post `deferred`"
+                if posting
+                else f"a {mode} round fixes and posts nothing. Mark what you would fix "
+                "`deferred`"
+            )
         )
+    verdict = evidence_script.rolled_verdict(findings)
+    onward = {
+        "read-only": "The round ends there.",
+        "post": "Then take step 10 of the `--post` disposition.",
+    }
     raise Done(
         "ok",
         run_id=run_id,
-        verdict=evidence_script.rolled_verdict(findings),
+        verdict=verdict,
+        **({"event": evidence_script.post_event(verdict)} if posting else {}),
         edit=False,
         next="Present the findings, as step 9 of SKILL.md says. "
-        + (
-            "The round ends there."
-            if mode == "read-only"
-            else "Then go to step 12, which ends with `close`."
-        ),
+        + onward.get(mode, "Then go to step 12, which ends with `close`."),
     )
 
 
@@ -3731,6 +3818,210 @@ def recover(pr: Dict[str, Any], fix: str, what: str) -> NoReturn:
     )
 
 
+def post(args: argparse.Namespace) -> NoReturn:
+    given = ["--decisions", args.decisions] if args.decisions else []
+    given += ["--approved"] if args.approved else []
+    given += ["--event", args.event] if args.event else []
+    given += ["--comment-requested-by-user"] if args.comment_requested_by_user else []
+    run_phase(args, command("post", "--run", args.run, *given), post_round)
+
+
+def post_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    run_id = args.run
+    pr = require_grades(run_id, state)
+    line = command("post", "--run", run_id)
+    closing = command("close", "--run", run_id)
+    kept = state.get("review")
+    if kept and kept["given"] and find_review(pr, kept, line):
+        again("this round's review is already on the PR", f"Finish it: {closing}")
+    if args.decisions:
+        kept = build_review(run_id, pr, args.decisions)
+        save_fields(run_id, review=kept)
+    if kept is None:
+        again(
+            "`post` has no review yet",
+            "Write it to a file, as step 11 of the `--post` disposition says. Then run: "
+            f"{line} --decisions FILE",
+        )
+    if state["args"]["interactive"] and not args.approved:
+        raise Done(
+            "ask",
+            run_id=run_id,
+            event=kept["event"],
+            review=kept["review"],
+            moved=kept["moved"],
+            reason="nothing goes to the PR before the owner approves this review",
+            next=f"Show the user the whole of `review`: its verdict, {kept['event']}, its "
+            "body and every comment. Say that co-review's one-line stamp comment follows "
+            f"it. Ask whether to post both. If they approve, run: {line} --approved If "
+            "they want the other verdict, add --event with it, and COMMENT only when they "
+            "name it, with --comment-requested-by-user. If they want other text or "
+            f"findings, change the file and run: {line} --decisions FILE If they want "
+            f"nothing posted, run: {closing} --declined",
+        )
+    if args.event:
+        kept["event"] = write_payload(kept, pr, args)
+    require_publishable(pr, line + (" --approved" if args.approved else ""))
+    kept["given"] = True
+    save_fields(run_id, review=kept)
+    where = f"repos/{pr['repo']}/pulls/{pr['pr']}/reviews"
+    argv = ["gh", "api", where, "--method", "POST", "--input", kept["review"]]
+    raise Done(
+        "ok",
+        run_id=run_id,
+        event=kept["event"],
+        review=kept["review"],
+        moved=kept["moved"],
+        post=shlex.join(argv),
+        next="Run `post` as printed, unsandboxed and once, under its normal approval. A "
+        "harness with its own command for posting a review uses that, with the same file. "
+        f"Then run: {closing} If GitHub refuses a comment's line, move that comment into "
+        f"`body` and run once more: {line} --decisions FILE If it refuses for any other "
+        f"reason, report that and run: {closing} --declined",
+    )
+
+
+def build_review(run_id: str, pr: Dict[str, Any], given: str) -> Dict[str, Any]:
+    """Write the review that the decisions file asks for. Returns what to keep of it."""
+    data = read_decisions(run_id, given, REVIEW)
+    problems = [
+        f"`{name}` must be text"
+        for name in ("body", "coverage")
+        if not isinstance(data.get(name), str) or not data[name].strip()
+    ]
+    comments: List[Dict[str, Any]] = []
+    try:
+        comments = evidence_script.validate_comments(data.get("comments"))
+    except ValueError as exc:
+        problems.append(f"`comments`: {exc}")
+    said = {row["disposition"] for row in data["findings"]}
+    if said - {"posted", "dropped"}:
+        problems.append("mark each finding `posted` or `dropped`")
+    if comments and "posted" not in said:
+        problems.append("there are comments, but no finding is marked `posted`")
+    if problems:
+        raise record.InputError(f"cannot use {given}: {'; '.join(problems)}")
+    diff = Path(pr["raw"]).read_text(errors="replace")
+    anchors = anchor_script.right_side_anchors(anchor_script._load_parse_diff()(diff))
+    anchored, moved = anchor_script.split_comments(comments, anchors)
+    body = [data["body"].strip()]
+    body += [f"`{c['path']}:{c['line']}`\n\n{c['body'].strip()}" for c in moved]
+    body.append(data["coverage"].strip())
+    parts = {
+        "findings": json.dumps(data["findings"]),
+        "comments": json.dumps(anchored),
+        "body": "\n\n".join(body) + "\n",
+    }
+    kept: Dict[str, Any] = {
+        name: replace_private(f"review-{name}.{run_id}", part.encode())
+        for name, part in parts.items()
+    }
+    kept["review"] = str(record.DEFAULT_DIR.parent / f"review.{run_id}.json")
+    kept["moved"] = [f"{c['path']}:{c['line']}" for c in moved]
+    # Set once the command that posts it has been handed out.
+    kept["given"] = False
+    kept["event"] = write_payload(kept, pr)
+    return kept
+
+
+def write_payload(
+    kept: Dict[str, Any], pr: Dict[str, Any], args: Optional[argparse.Namespace] = None
+) -> str:
+    """Write what GitHub is sent. Returns its event, which the owner can change."""
+    flip = [f"--event={args.event}"] if args else []
+    if args and args.comment_requested_by_user:
+        flip.append("--comment-requested-by-user")
+    code, out, err = script(
+        "co-review-evidence.py",
+        "review-payload",
+        *(f"--{name}={kept[name]}" for name in ("findings", "body", "comments")),
+        f"--commit={pr['head_sha']}",
+        f"--out={kept['review']}",
+        *flip,
+    )
+    if code != 0:
+        raise record.InputError(f"the review was not built: {last_line(err)}")
+    return str(json.loads(out)["event"])
+
+
+def find_review(pr: Dict[str, Any], kept: Dict[str, Any], line: str) -> Optional[str]:
+    """The URL of this round's review, once it is on the PR."""
+
+    def plain(value: Any) -> List[str]:
+        return [row.rstrip() for row in str(value or "").strip().splitlines()]
+
+    sent = record.read_json(Path(kept["review"]))
+    try:
+        for row in pages(f"repos/{pr['repo']}/pulls/{pr['pr']}/reviews"):
+            if row.get("commit_id") != sent["commit_id"] or row["state"] == "PENDING":
+                continue
+            if plain(row.get("body")) == plain(sent["body"]):
+                return str(row["html_url"])
+    except ValueError as exc:
+        again(f"could not read the PR's reviews: {exc}", f"Run this once more: {line}")
+    return None
+
+
+def close_post(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    """End a --post round, once its review is on the PR or the owner wants none."""
+    run_id = args.run
+    pr = require_grades(run_id, state)
+    kept = state.get("review")
+    line = command("close", "--run", run_id)
+    url = find_review(pr, kept, line) if kept and kept["given"] else None
+    if args.declined:
+        if url:
+            again(
+                f"the review is already on the PR: {url}",
+                f"Report that. To finish the round, run: {line}",
+            )
+        finish_close(
+            run_id,
+            "declined",
+            Done(
+                "ok",
+                run_id=run_id,
+                written={},
+                next="Nothing was posted. Report that, as step 13 of the `--post` "
+                "disposition says.",
+            ),
+        )
+    if not url:
+        again(
+            "this round's review is not on the PR",
+            f"For the command that posts it, run: {command('post', '--run', run_id)} To "
+            f"end the round with nothing posted, run: {line} --declined",
+        )
+    written: Dict[str, str] = {}
+    blocked = guard("publish", pr)
+    # The review stands whatever becomes of the PR. A stamp on another head would not.
+    failed = {} if blocked else stamp_head(run_id, pr, written)
+    if failed or blocked == "read-failed":
+        raise Done(
+            "again",
+            run_id=run_id,
+            review_url=url,
+            failed=failed or {"stamp": "the PR guard could not read the PR"},
+            reason="not written: stamp",
+            next="Fix what `failed` says if you can, and run this once more: "
+            f"{line} If it fails again, report the review and the failure, and do not run "
+            "it a third time.",
+        )
+    finish_close(
+        run_id,
+        "completed",
+        Done(
+            "ok",
+            run_id=run_id,
+            review_url=url,
+            written=written,
+            **({"unstamped": f"PR guard publish: {blocked}"} if blocked else {}),
+            next="Report the round and `review_url`, as step 13 of the `--post` "
+            "disposition says. It gets no shadow landing.",
+        ),
+    )
+
+
 def close(args: argparse.Namespace) -> NoReturn:
     given = ["--decisions", args.decisions] if args.decisions else []
     given += ["--declined"] if args.declined else []
@@ -3739,6 +4030,12 @@ def close(args: argparse.Namespace) -> NoReturn:
 
 def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
     run_id = args.run
+    posting = mode_of(state) == "post"
+    if posting and args.decisions:
+        again(
+            "a post round's decisions go to `post`",
+            f"See what is left: {next_line(run_id)}",
+        )
     if state["outcome"] in CLOSED:
         # Before the version check, which would mark a finished round aborted.
         if args.declined and state["outcome"] != "declined":
@@ -3753,6 +4050,8 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
                     "Report that. Those stand.",
                 )
         raise Done(**state["phases"]["close"]["answer"])
+    if posting:
+        close_post(args, state)
     pr = require_grades(run_id, state)
     kept = state.get("close", {"decisions": None, "done": {}})
     fix = state.get("fix")
@@ -4223,6 +4522,13 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p = phases.add_parser("push", allow_abbrev=False)
     p.add_argument("--run", required=True)
     p.add_argument("--commit", metavar="SHA", help="the fix commit, if not HEAD")
+    p = phases.add_parser("post", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--decisions", metavar="FILE", help="the review to build")
+    how.add_argument("--approved", action="store_true", help="the owner said yes")
+    p.add_argument("--event", choices=("APPROVE", "REQUEST_CHANGES", "COMMENT"))
+    p.add_argument("--comment-requested-by-user", action="store_true")
     p = phases.add_parser("close", allow_abbrev=False)
     p.add_argument("--run", required=True)
     how = p.add_mutually_exclusive_group()
@@ -4253,6 +4559,9 @@ def parse(argv: List[str]) -> argparse.Namespace:
     if args.phase == "push" and args.commit is not None:
         if not guard_script.SHA.fullmatch(args.commit):
             parser.error("--commit must be a full 40-character SHA")
+    if args.phase == "post" and not args.approved:
+        if args.event or args.comment_requested_by_user:
+            parser.error("--event and --comment-requested-by-user need --approved")
     if args.phase in ("record", "save-reply"):
         if args.attempt < 1:
             parser.error("--attempt counts from 1")
@@ -4293,6 +4602,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "record": record_phase,
         "fix-check": fix_check,
         "push": push,
+        "post": post,
         "close": close,
         "abort": abort,
         "next": next_step,

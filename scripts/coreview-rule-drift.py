@@ -111,10 +111,6 @@ SHARED_RULES_FILE = Path("skills") / "co-review" / "references" / "permissions.m
 # deleted.
 PLUGIN_CACHE_RULE_TAIL = "/workflow-skills/workflow-skills/:*)"
 
-# Shared templates of which one suffices. permissions.md says to add only the
-# diff source you use: `gh pr diff` for a PR, `git diff` for `--local`.
-SHARED_ALTERNATIVES = [{"Bash(gh pr diff:*)", "Bash(git diff:*)"}]
-
 
 # The scripts a model runs to tear down a worktree or delete a branch. Their
 # grant in `/worktree-teardown` applies only when that command is typed, so a
@@ -355,7 +351,7 @@ def covers(rule, command):
     Models the matcher as measured: a `:*` or trailing ` *` rule must match it
     up to a whole shell token, so `Bash(git:*)` approves `git diff` and
     `Bash(gi:*)` does not. An exact rule is not counted, even one naming a full
-    invocation such as `Bash(git status --porcelain)`: the shared templates are
+    invocation such as `Bash(date +%s)`: the shared templates are
     prefix rules over commands whose arguments vary per run, so only a prefix
     rule covers one. Nothing is unquoted or expanded first. A rule with a wildcard
     anywhere else is not modelled and counts as no coverage.
@@ -398,9 +394,8 @@ def analyze_shared(plugin_root, allow_rules, reviewer_findings):
 
     Each shared template is a `Bash(<command>:*)` prefix rule over a class of
     commands, so the question is not whether a settings rule equals it but
-    whether that rule approves `<command>`; a broader `Bash(git:*)` covers
-    `Bash(git diff:*)`. Returns None when the installed plugin ships no
-    shared-rules file.
+    whether that rule approves `<command>`; a bare `Bash` covers them all.
+    Returns None when the installed plugin ships no shared-rules file.
     """
     rules_file = Path(plugin_root) / SHARED_RULES_FILE
     if not rules_file.is_file():
@@ -415,21 +410,10 @@ def analyze_shared(plugin_root, allow_rules, reviewer_findings):
             covered.add(template)
             specific = specific or any(not is_generic_prefix(r) for r in hits)
 
-    missing = [
-        t
-        for t in templates
-        if t not in covered
-        and not any(t in group and group & covered for group in SHARED_ALTERNATIVES)
-    ]
+    missing = [t for t in templates if t not in covered]
     dead = [r for r in allow_rules if r.endswith(PLUGIN_CACHE_RULE_TAIL)]
-    # What the operator must supply, counting each alternatives group once, so
-    # the report's count moves by one when one rule is added.
-    units = len(templates) - sum(
-        len(g) - 1 for g in SHARED_ALTERNATIVES if g <= set(templates)
-    )
     return {
         "templates": len(templates),
-        "units": units,
         "matched": len(templates) - len(missing),
         "missing": missing,
         "dead": dead,
@@ -626,26 +610,14 @@ def report(findings, shared, plugin_root, settings_read, settings_searched):
     print()
 
     if shared is not None:
-        # One MISSING line per unit the operator must supply: an uncovered
-        # alternatives group is named once, with its alternatives.
-        missing_lines, shown = [], set()
-        for template in shared["missing"]:
-            if template in shown:
-                continue
-            group = next((g for g in SHARED_ALTERNATIVES if template in g), set())
-            others = sorted(group - {template})
-            shown.update(group)
-            note = f"  (or {', '.join(others)}; one suffices)" if others else ""
-            missing_lines.append(f"  MISSING    {template}{note}")
-        units = shared["units"]
-        covered_units = units - len(missing_lines)
+        total, matched = shared["templates"], shared["matched"]
 
         if not shared["configured"]:
-            print(f"shared: no allow-rule configured ({units} required)")
-        elif not missing_lines and not shared["dead"]:
-            print(f"shared: ok ({covered_units}/{units} rules match)")
+            print(f"shared: no allow-rule configured ({total} required)")
+        elif not shared["missing"] and not shared["dead"]:
+            print(f"shared: ok ({matched}/{total} rules match)")
         else:
-            print(f"shared: {covered_units}/{units} required rules covered")
+            print(f"shared: {matched}/{total} required rules covered")
             for rule in shared["dead"]:
                 print(f"  DEAD       {rule}")
             if shared["dead"]:
@@ -653,8 +625,8 @@ def report(findings, shared, plugin_root, settings_read, settings_searched):
                     "             a plugin-cache prefix rule never fires, since it ends\n"
                     "             inside the script's path, so delete it"
                 )
-            for line in missing_lines:
-                print(line)
+            for template in shared["missing"]:
+                print(f"  MISSING    {template}")
             print()
 
     for f in findings:

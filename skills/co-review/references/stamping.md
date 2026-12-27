@@ -21,9 +21,13 @@ returns its `summary`, and `close` makes the step-12 stamp with that same summar
 
 Stamp right after the recording call in step 8, in the default disposition,
 in [GitHub Actions mode](pr-guards.md#github-actions) with its extra pins,
-under `--non-interactive`, and under `--post`. Never under `--local`, which
+and under `--non-interactive`. Never under `--local`, which
 has no PR. Record it as `stamp ➖ not applicable — --local` on the reviewer
 line.
+
+**Under `--post` the stamp waits until the approved review is on the PR**, where `close`
+makes it. The PR is someone else's, so nothing goes on it before the user approves, and
+a round they decline leaves no stamp.
 
 Step 8 is the right point because the review is finished there. The reconciler
 has graded every finding, and everything after step 8 acts on those grades
@@ -51,8 +55,7 @@ pass it carries
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py" --repo <owner>/<name> --pr <n> --head <headRefOid> --expect-current-head <headRefOid> --expect-base-branch '<baseRefName>' --summary "<one line>"
 ```
 
-**Type the path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`**, the absolute plugin
-path (the `--plugin-root` value in its allow-rule pre-flight). The variable is
+**Type the plugin's absolute path in place of `${CLAUDE_PLUGIN_ROOT}`.** The variable is
 not expanded in this file or in the Bash tool, so a literal copy runs
 `/scripts/co-review-stamp.py` and exits `2`.
 
@@ -69,8 +72,7 @@ not expanded in this file or in the Bash tool, so a literal copy runs
 
 Call it by the plugin-root path exactly as written, as with the recorder. A
 relative `scripts/…` path resolves only inside this plugin's own repo.
-SKILL.md's `allowed-tools` grants the call. It writes to GitHub, so run it
-unsandboxed.
+It writes to GitHub, so run it unsandboxed.
 
 The script reads the PR's comments, edits this account's existing stamp in
 place, and posts one only when there is none. A rerun with the same head and
