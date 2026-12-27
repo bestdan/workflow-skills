@@ -232,13 +232,13 @@ label is the only signal of how hard each finding is meant to land.
    - Test coverage gaps that matter
      Skip nitpicks, formatting, and pre-existing issues. Produce a list of findings with `file:line`, the issue, and your suggested fix. Run a bare `date +%s` immediately before you start and again when the list is complete: both go to `collect`, which times your own review.
 
-8. **Collect the reviews, then spawn the reconciler.** Join each launched reviewer through its host or background task, or cancel it at its bound above. Save step 7's list to a file outside the worktree, naming no reviewer or person. Then fill in the `collect` command that `launch` returned, and run it unsandboxed with a ten-minute Bash timeout:
+8. **Collect the reviews, then spawn the reconciler.** Join each launched reviewer through its host or background task, or cancel it at its bound above. Save step 7's list to a file outside the worktree, naming no reviewer or person. Then fill in `launch`'s `collect` command and run it unsandboxed, with a ten-minute limit:
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" collect --run <run_id> --findings <file> --started <epoch> --ended <epoch> --finished <reviewer>[=<child ID>]...
    ```
 
-   Every launched reviewer needs one outcome: `--finished` once its task ended, whatever it printed, with the host's child ID for a `host` or `subagent` entry; else `--timed-out <reviewer>` or `--failed <reviewer>=<reason>`. Add `--actual-model <reviewer>=<model>` when the host names one. `collect` waits for the bot, records each outcome and writes the blind input. As in step 2, do what `next` says until `ok`, which returns `reconciler`, plus `reviewers`, `skipped` and `coverage` for the reviewer line. The written steps do this [by hand](references/written-steps.md#finish-the-reviews).
+   Every launched reviewer needs one outcome: `--finished` once its task ended, whatever it printed, with the child ID for a `host` or `subagent` entry; else `--timed-out <reviewer>` or `--failed <reviewer>=<reason>`. Add `--actual-model <reviewer>=<model>` when the host names one. `collect` waits for the bot, records each outcome and writes the blind input. As in step 2, do what `next` says until `ok`, which returns `reconciler`, plus `reviewers`, `skipped` and `coverage` for the reviewer line. By hand, [finish the reviews](references/written-steps.md#finish-the-reviews). In the plugin, also run the [saved completion gate](references/recording.md#reviewer-completion).
 
    **Spawn it** as `reconciler.subagent_type` with `reconciler.prompt` unchanged ([`agents/co-review-reconciler.md`](../../agents/co-review-reconciler.md)). It has no `Edit`/`Write`/`NotebookEdit` on purpose: it must never author the fix it just graded. Steps 10–11 exist so the user sees the finding list before the tree changes, and under `--post` the tree is never touched at all. If the harness lacks that agent type, fall back to `general-purpose` **and** state in the prompt that the reconciler is read-only and must not modify any file, run any writing command, or stage anything.
 
