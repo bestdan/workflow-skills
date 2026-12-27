@@ -14,15 +14,16 @@ Usage:
       [--catalog <file> | --no-catalog] [<answers, below>]
   co-review-round.py collect --run <id> --findings <file>
       [--started <epoch> --ended <epoch>] [<one outcome per reviewer, below>]
+  co-review-round.py record --run <id> --child <reconciler's child id>
+      [--attempt <n>] [--model <model>]
   co-review-round.py abort --run <id> --reason <text>
   co-review-round.py next --run <id>
   co-review-round.py save-reply --run <id> --child <child id>
       (--reviewer <name> | --reconciler) [--attempt <n>]
 
 Run every phase from the session's own checkout. `prepare`, `launch`,
-`collect` and `abort` need the network, so run them outside the sandbox; `next` only
-reads. `save-reply` needs
-to be outside it only for a T3 child.
+`collect`, `record` and `abort` need the network, so run them outside the sandbox;
+`next` only reads. `save-reply` needs to be outside it only for a T3 child.
 
 The last output line is one JSON object:
 
@@ -102,6 +103,20 @@ collect
   --actual-model <reviewer>=<model>
               the model the host says ran.
 
+record
+  Takes the reconciler's reply to the ledger, the PR's stamp and the final status.
+  It copies and checks the reply as `save-reply` does, so only this run's own
+  child is read, and says whether the tree changed while the child ran. A PR that
+  moved ends the round before anything is written.
+  The three writes do not wait for each other: when one fails, the others are
+  still made, and the answer is `again`, with the reason in `failed`. A rerun
+  makes only the writes that are missing. `ok` means the ledger has the round.
+  Once the ledger write has been tried, the grades cannot change.
+  --child, --attempt
+              as for `save-reply`.
+  --model     the model the host says ran. It is used only when the child's own
+              transcript names none, as on T3.
+
 abort
   Marks the round aborted, and posts `failure` if this round's own pending
   status is still the live one. It leaves a status another round or a later step
@@ -115,7 +130,8 @@ save-reply
   types it out again: <reviewer>.<run id>.out for a hosted reviewer, and
   reconciler.<run id>.json for the reconciler, both in ~/.claude/co-review-input.
   Works for any run the recorder knows, whether or not `prepare` started it.
-  `collect` does the same for the reviewers that `launch` gave out.
+  `collect` does the same for the reviewers that `launch` gave out, and `record`
+  for the reconciler that `collect` gave out.
   --child    the ID the host gave the child: a Claude sub-agent's agent ID, or a
              T3 child thread's ID.
   --attempt  which launch of that child this is, from 1.
@@ -850,11 +866,23 @@ def next_step(args: argparse.Namespace) -> NoReturn:
             next=f"Abort this round: {command('abort', '--run', args.run)} "
             "--reason 'prepare was interrupted'. Then run `prepare` again.",
         )
-    if "collect" in state["phases"]:
+    if "record" in state["phases"]:
         step = (
-            "`collect` finished. For the reconciler's input, run this from the "
-            f"checkout: {collect_line(args.run)} The steps after it are written "
-            "ones, which leave no mark here. Continue after the last one that ran."
+            "`record` finished. For its answer, run this from the checkout: "
+            f"{record_line(args.run, state['record'])} The steps after it are "
+            "written ones, from step 9 of SKILL.md, which leave no mark here. "
+            "Continue after the last one that ran."
+        )
+    elif state.get("record", {}).get("graded"):
+        step = (
+            "`record` is not finished. From the checkout, run: "
+            f"{record_line(args.run, state['record'])}"
+        )
+    elif "collect" in state["phases"]:
+        step = (
+            "`collect` finished. For the reconciler's input, and the `record` "
+            "command that follows it, run this from the checkout: "
+            f"{collect_line(args.run)}"
         )
     elif "launch" in state["phases"]:
         recorded = ", ".join(state.get("collect", {}).get("results", {}))
@@ -1109,7 +1137,8 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
         saved=path,
         next="Append the closing stamp if it is not there yet, then classify the file."
         if args.reviewer
-        else "Continue step 8 of SKILL.md with this file as the reconciler's array.",
+        else f'Continue from "Record the grades" in {WRITTEN_STEPS}, with this file '
+        "as the reconciler's array.",
     )
 
 
@@ -1132,6 +1161,12 @@ def launch_line(run_id: str, *extra: str) -> str:
 
 def collect_line(run_id: str, *extra: str) -> str:
     return command("collect", "--run", run_id, *extra)
+
+
+def record_line(run_id: str, given: Dict[str, Any]) -> str:
+    argv = ["record", "--run", run_id, "--child", given["child"]]
+    argv += ["--attempt", str(given["attempt"])]
+    return command(*argv, *(["--model", given["model"]] if given["model"] else []))
 
 
 def save_launch(run_id: str, plan: Dict[str, Any], finished: bool = False) -> None:
@@ -2130,14 +2165,22 @@ def settle_launched(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) ->
     if "findings" not in facts:
         outstanding["claude"] = "your own findings were not given, with --findings"
     if outstanding:
+        steps, extra = [], []
+        if set(outstanding) - {"claude"}:
+            steps.append(
+                "Settle each reviewer in `outstanding`: join it through its host or "
+                "its background task, or cancel it at its deadline. Give only the new "
+                "outcomes, each as --finished REVIEWER[=CHILD_ID], --timed-out "
+                "REVIEWER or --failed REVIEWER=REASON."
+            )
+        if "claude" in outstanding:
+            steps.append("Save your own review to a file, and give it as FILE.")
+            extra = ["--findings", "FILE"]
         raise Done(
             "again",
             reason=f"still outstanding: {', '.join(outstanding)}",
             outstanding=outstanding,
-            next="Settle each one in `outstanding`: join it through its host or its "
-            "background task, or cancel it at its deadline. Then give only the new "
-            "outcomes, each as --finished REVIEWER[=CHILD_ID], --timed-out REVIEWER or "
-            f"--failed REVIEWER=REASON, to: {collect_line(run_id)}",
+            next=f"{' '.join(steps)} Then run: {collect_line(run_id, *extra)}",
         )
 
 
@@ -2430,9 +2473,7 @@ def hand_to_reconciler(
     pr = state["phases"]["prepare"]["answer"]
     body = packet_text(state, kept["labels"], sources)
     packet = replace_private(f"reconciler-input.{run_id}.md", body.encode())
-    guard_path = SCRIPTS / "tree-drift-guard.sh"
-    tree = str(record.DEFAULT_DIR.parent / f"round.{run_id}.tree")
-    code, _, err = script(guard_path.name, "snapshot", tree)
+    code, _, err = script("tree-drift-guard.sh", "snapshot", tree_snapshot(run_id))
     if code != 0:
         raise record.InputError(f"could not snapshot the tree: {last_line(err)}")
     rules = SCRIPTS.parent / "agents" / "co-review-reconciler.md"
@@ -2448,10 +2489,7 @@ def hand_to_reconciler(
             "open nothing else in the packet's folder. Return only the whole JSON "
             f"array, in one final message.\n\n{MARKER} run={run_id} role=reconciler "
             "attempt=1",
-            "verify_tree": f'"{guard_path}" verify "{tree}"',
-            "save": command(
-                "save-reply", "--run", run_id, "--reconciler", "--child", "ID"
-            ),
+            "record": command("record", "--run", run_id, "--child", "ID"),
         },
         reviewers={
             name: {key: value for key, value in row.items() if key != "said"}
@@ -2466,7 +2504,235 @@ def hand_to_reconciler(
         omitted=state["launch"].get("input", {}).get("omitted", []),
         **{key: pr[key] for key in ("pr", "repo", "head_sha", "base_sha", "raw")},
         next="Go on with step 8 of SKILL.md: start the child in `reconciler`, with its "
-        "`prompt` as it stands.",
+        "`prompt` as it stands. When it has finished, run its `record` command.",
+    )
+
+
+# --- record -----------------------------------------------------------------
+
+SYMBOLS = {"ran": "✅", "failed": "❌", "timed-out": "⏱️", "skipped": "➖"}
+
+
+def record_phase(args: argparse.Namespace) -> NoReturn:
+    run_phase(args, record_line(args.run, vars(args)), record_round)
+
+
+def record_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    run_id = args.run
+    same_round(run_id, state)
+    if "collect" not in state["phases"]:
+        again("`collect` has not finished", f"Run it first: {collect_line(run_id)}")
+    kept = state.get("record", {})
+    if kept.get("graded"):
+        if (args.child, args.attempt) != (kept["child"], kept["attempt"]):
+            again(
+                f"this round's grades are already recorded, from child {kept['child']}, "
+                f"attempt {kept['attempt']}",
+                f"Those stand. Run: {record_line(run_id, kept)}",
+            )
+        if "record" in state["phases"]:
+            raise Done(**state["phases"]["record"]["answer"])
+    else:
+        kept = grade(args)
+        save_record(run_id, kept)
+    pr = state["phases"]["prepare"]["answer"]
+    if not kept["done"]:
+        require_publishable(pr, record_line(run_id, kept))
+    failed = write_out(run_id, pr, kept)
+    answer = recorded(run_id, state, kept, failed)
+    if not failed:
+        save_record(run_id, kept, answer)
+    raise answer
+
+
+def save_record(
+    run_id: str, kept: Dict[str, Any], answer: Optional[Done] = None
+) -> None:
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        stop_if_aborted(state)
+        state["record"] = kept
+        if answer:
+            facts = json.dumps([kept["child"], kept["attempt"]])
+            state["phases"]["record"] = {
+                "inputs": hashlib.sha256(facts.encode()).hexdigest(),
+                "finished_at": int(time.time()),
+                "answer": answer.answer,
+            }
+        record.write_json(path, state)
+
+
+def tree_snapshot(run_id: str) -> str:
+    return str(record.DEFAULT_DIR.parent / f"round.{run_id}.tree")
+
+
+def grade(args: argparse.Namespace) -> Dict[str, Any]:
+    """Save the child's verdicts, and what is known of the child, with the run."""
+    run = f"--run-id={args.run}"
+    path, reply = copy_reply(args.run, args.child, args.attempt, None)
+    code, _, err = script("tree-drift-guard.sh", "verify", tree_snapshot(args.run))
+    tree = {0: "unchanged", 1: "changed"}.get(code, f"unverified: {last_line(err)}")
+    # Replaced, because the child may have been asked to correct its reply.
+    recorder("findings", run, f"--findings={path}", "--replace")
+    model = reply.model or args.model
+    who = f"--model={model}" if model else "--unknown"
+    recorder("reconciler", run, who, "--replace")
+    if reply.ended:
+        recorder("timing", run, f"--reconciled-at={int(reply.ended)}", "--replace")
+    return {
+        "child": args.child,
+        "attempt": args.attempt,
+        "model": args.model,
+        "tree": tree,
+        # Set once the ledger may hold these grades, which it never replaces.
+        "graded": False,
+        # What each write's script said, for the writes that were made.
+        "done": {},
+    }
+
+
+def require_publishable(pr: Dict[str, Any], line: str) -> None:
+    reason = guard("publish", pr)
+    if reason == "read-failed":
+        again(
+            "the PR guard could not read the PR",
+            f"Run this once more: {line} If it repeats, abort the round.",
+        )
+    if reason:
+        stop(f"PR guard publish: {reason}")
+
+
+def write_out(run_id: str, pr: Dict[str, Any], kept: Dict[str, Any]) -> Dict[str, str]:
+    """Make the writes that are missing. Returns why each one that failed did."""
+    done = kept["done"]
+    failed = {}
+    target = [f"--repo={pr['repo']}", f"--pr={pr['pr']}"]
+    if "ledger" not in done:
+        before, kept["graded"] = kept["graded"], True
+        save_record(run_id, kept)
+        code, out, err = script(
+            "co-review-record-inputs.py",
+            "finish",
+            f"--run-id={run_id}",
+            f"--pr={pr['pr']}",
+            f"--head-sha={pr['head_sha']}",
+            "--record-only",
+        )
+        if code == 0:
+            lines = out.splitlines()
+            done["ledger"] = next(x for x in lines if x.startswith("RECORDED:"))
+        elif code == 3 or done:
+            why = [x for x in err.splitlines() if not x.startswith("LEDGER:")]
+            failed["ledger"] = last_line("\n".join(why)) or f"finish exited {code}"
+        else:
+            # Exit 1 comes before the ledger is opened, so the grades may change,
+            # unless an earlier call got further and was cut off.
+            kept["graded"] = before or code != 1
+            save_record(run_id, kept)
+            again(
+                f"the round could not be recorded: {last_line(err)}",
+                f"Fix that, then run: {record_line(run_id, kept)} If it repeats, "
+                "abort the round.",
+            )
+        save_record(run_id, kept)
+    if "stamp" not in done:
+        code, out, err = script(
+            "co-review-stamp.py",
+            *target,
+            f"--head={pr['head_sha']}",
+            f"--expect-current-head={pr['head_sha']}",
+            f"--expect-base-branch={pr['base_branch']}",
+            f"--summary={round_summary(run_id)}",
+        )
+        if code == 0:
+            # A duplicate stamp that could not be deleted is a warning beside it.
+            done["stamp"] = " ".join(filter(None, (last_line(out), last_line(err))))
+        else:
+            failed["stamp"] = last_line(err) or f"co-review-stamp.py exited {code}"
+        save_record(run_id, kept)
+    if "status" not in done:
+        blocked = guard("publish", pr)
+        if blocked:
+            failed["status"] = f"PR guard publish: {blocked}"
+            return failed
+        code, out, err = script(
+            "co-review-status.py",
+            f"--repo={pr['repo']}",
+            f"--sha={pr['head_sha']}",
+            f"--from-run={run_id}",
+            f"--target-url={pr['url']}",
+        )
+        line = last_line(out) or last_line(err)
+        # An owner who gets no status is not a failure.
+        if code in (0, status_script.SKIPPED):
+            done["status"] = line
+        else:
+            failed["status"] = line.partition("reason=")[2] or line
+        save_record(run_id, kept)
+    return failed
+
+
+def saved_findings(run_id: str) -> Path:
+    """The recorder's own copy of the grades, which is what the ledger is given."""
+    folder: Path = record.state_dir(record.DEFAULT_DIR, run_id)
+    return folder / "findings.json"
+
+
+def verdict_counts(run_id: str) -> Dict[str, int]:
+    verdicts = [row["verdict"] for row in record.read_json(saved_findings(run_id))]
+    high, medium = verdicts.count("high"), verdicts.count("medium")
+    return {"high": high, "medium": medium, "skipped": len(verdicts) - high - medium}
+
+
+def round_summary(run_id: str) -> str:
+    """The stamp's line, from what the run's own record says."""
+    meta = record.load_meta(record.state_dir(record.DEFAULT_DIR, run_id), run_id)
+    who = [
+        f"{row['name']} {SYMBOLS[row['disposition']]}"
+        for row in sorted(meta["reviewers"], key=lambda r: r["name"] != "claude")
+        # Every round plans the bot, so one nobody asked for is no news.
+        if (row["name"], row["disposition"]) != (BOT, "skipped")
+    ]
+    counts = verdict_counts(run_id)
+    said = ", ".join(f"{n} {what}" for what, n in counts.items())
+    total = sum(counts.values())
+    return f"{' · '.join(who)} — {total} finding{'s' * (total != 1)}: {said}"
+
+
+def recorded(
+    run_id: str, state: Dict[str, Any], kept: Dict[str, Any], failed: Dict[str, str]
+) -> Done:
+    pr = state["phases"]["prepare"]["answer"]
+    pins = ("pr", "repo", "url", "head_sha", "base_sha", "head_branch", "base_branch")
+    onward = (
+        "Go on with step 9 of SKILL.md. The array in `findings` holds the grades, and "
+        "steps 10 to 12 take the PR's values and `summary` from here."
+    )
+    if kept["tree"] != "unchanged":
+        onward += (
+            " First report `tree`: the check on the worktree while the reconciler ran."
+        )
+    return Done(
+        "again" if failed else "ok",
+        run_id=run_id,
+        findings=str(saved_findings(run_id)),
+        verdicts=verdict_counts(run_id),
+        summary=round_summary(run_id),
+        tree=kept["tree"],
+        coverage=state["phases"]["collect"]["answer"]["coverage"],
+        written=kept["done"],
+        **{key: pr[key] for key in pins},
+        **(
+            {
+                "failed": failed,
+                "reason": f"not written: {', '.join(failed)}",
+                "next": "Fix what `failed` says if you can, and run this once more: "
+                f"{record_line(run_id, kept)} It makes only the missing writes. If it "
+                "fails again, report that, and do not end the round for it. " + onward,
+            }
+            if failed
+            else {"next": onward}
+        ),
     )
 
 
@@ -2555,6 +2821,11 @@ def parse(argv: List[str]) -> argparse.Namespace:
         ("--actual-model", named_value),
     ):
         p.add_argument(flag, action="append", default=[], type=kind)
+    p = phases.add_parser("record", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    p.add_argument("--child", required=True, help="the reconciler's child ID")
+    p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--model", help="the model the host says ran")
     p = phases.add_parser("abort", allow_abbrev=False)
     p.add_argument("--run", required=True)
     p.add_argument("--reason", required=True)
@@ -2572,14 +2843,15 @@ def parse(argv: List[str]) -> argparse.Namespace:
         parser.error(f"{args.phase} takes no /co-review arguments")
     if args.phase != "prepare" and not record.RUN_ID_RE.match(args.run):
         parser.error(f"--run {args.run!r} is not a run ID")
-    if args.phase == "save-reply":
+    if args.phase in ("record", "save-reply"):
         if args.attempt < 1:
             parser.error("--attempt counts from 1")
         # Both go into a path.
         if not CHILD_ID.fullmatch(args.child):
             parser.error(f"--child {args.child!r} is not a child ID")
-        if args.reviewer and not re.fullmatch(r"\w[\w.-]*", args.reviewer):
-            parser.error(f"--reviewer {args.reviewer!r} is not a reviewer name")
+        reviewer = getattr(args, "reviewer", None)
+        if reviewer and not re.fullmatch(r"\w[\w.-]*", reviewer):
+            parser.error(f"--reviewer {reviewer!r} is not a reviewer name")
     if args.phase == "collect":
         for name, child in args.finished:
             if child and not CHILD_ID.fullmatch(child):
@@ -2608,6 +2880,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "prepare": prepare,
         "launch": launch,
         "collect": collect,
+        "record": record_phase,
         "abort": abort,
         "next": next_step,
         "save-reply": save_reply,
@@ -2623,7 +2896,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "run `abort` with its run ID once the file problem is fixed.",
             )
     except Done as done:
-        print(json.dumps({"phase": args.phase, **done.answer}))
+        # Not escaped: the agent types some of it again, such as `summary`.
+        print(json.dumps({"phase": args.phase, **done.answer}, ensure_ascii=False))
         return 1 if done.answer["result"] == "stop" else 0
 
 

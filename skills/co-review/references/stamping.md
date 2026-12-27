@@ -16,6 +16,9 @@ contract with that parser. Change one only together with the other.
 
 ## When
 
+In a round `prepare` started, `co-review-round.py record` makes the step-8 stamp and
+returns its `summary`. The step-12 stamp is still yours, with that same summary.
+
 Stamp right after the recording call in step 8, in the default disposition,
 in [GitHub Actions mode](pr-guards.md#github-actions) with its extra pins,
 under `--non-interactive`, and under `--post`. Never under `--local`, which

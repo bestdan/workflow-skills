@@ -274,6 +274,11 @@ them.
 
 ## Record on return
 
+`co-review-round.py record` does this section, and saves the reconciler's model and
+finish time, for a round `prepare` started. The commands here are for the
+[written steps](written-steps.md#record-the-grades). Either way, report the ledger on
+the reviewer line as below.
+
 Save the original reconciler array with `findings --run-id <id> --findings
 <reconciler.json>`, and the model that produced it with `reconciler`
 ([above](#the-coordinator-and-the-reconciler)). After the tree-state check, record before presenting or

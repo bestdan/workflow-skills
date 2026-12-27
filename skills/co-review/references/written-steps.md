@@ -169,7 +169,37 @@ reply with [`save-reply`](routes.md#saving-a-hosted-reply), then classify and re
 every reviewer, the bot and your own review, and run the completion gate, as
 [recording](recording.md#reviewer-completion) says. Assign the
 [blind labels](recording.md#save-the-run-decisions), and continue step 8 from **Spawn
-it**, building the packet yourself.
+it**, building the packet yourself. Then [record the grades](#record-the-grades).
+
+### Record the grades
+
+This is the part of `SKILL.md` step 8 that `co-review-round.py record` does for the
+rounds `prepare` starts. In the claude.ai zip, use the bundled `scripts/` by absolute
+path, and stop after item 3.
+
+1. **Before the spawn,** run `"${CLAUDE_PLUGIN_ROOT}/scripts/tree-drift-guard.sh" snapshot "<TREE_SNAPSHOT>"`
+   with a temp path outside the worktree. Put `co-review-child: run=<run_id> role=reconciler attempt=1`
+   alone on a line in the reconciler's prompt. A relaunch raises `attempt`.
+2. **When it returns,** run the guard's `verify` with the same path. Exit 1 means drift:
+   report it without attribution and exclude unexpected edits from fixes. Report guard
+   errors as unverified. Repeat this if the child runs again.
+3. **Save and validate the array.** This copies the validated array to `saved`:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run_id> --child <its ID> --reconciler [--attempt <n>]
+   ```
+
+   On `again`, do what `next` says. If a permission check refuses, report it; never copy
+   the reply another way. For a Codex sub-agent, or in the claude.ai zip, save the array
+   yourself and require exit 0 from `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co_review_verdicts.py" <reconciler.json>`
+   with one `--label "<neutral label>"` per packet source. If validation still fails after
+   a correction, report an incomplete review, resolve a pending [status](status.md) as
+   failure, and stop before recording, stamping or using the grades.
+4. **Record and publish.** As [recording](recording.md#record-on-return) says, which
+   covers ledger failures, save `reconciled_at`, the array and the reconciler's model,
+   then run `finish --record-only`. Follow the
+   [publication guards](pr-guards.md#review-publication), [stamp](stamping.md) and
+   [status](status.md) rules. Continue at `SKILL.md` step 9.
 
 ### The config folder
 
