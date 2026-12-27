@@ -2525,7 +2525,9 @@ class PostCase(PinnedCase):
         """Put the review on the PR, as GitHub would after the printed command."""
         sent = self.sent(reply)
         row = {
-            "state": "CHANGES_REQUESTED",
+            "state": {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[
+                sent["event"]
+            ],
             "commit_id": sent["commit_id"],
             # GitHub stores the body without its last newline, and with its own ends.
             "body": sent["body"].strip().replace("\n", "\r\n"),
@@ -2621,11 +2623,19 @@ class PostTests(PostCase):
         self.graded()
         self.phase("post", "ask", *self.review())
         reply = self.phase("post", "ok", "--approved")
-        for changes in ({"commit_id": "c" * 40}, {"state": "PENDING"}, {"body": "x"}):
+        self.assertEqual(reply["event"], "APPROVE")
+        for changes in (
+            {"commit_id": "c" * 40},
+            {"body": "x"},
+            {"state": "PENDING"},
+            {"state": "CHANGES_REQUESTED"},
+        ):
             with self.subTest(changes=changes):
                 self.land(reply, **changes)
                 self.assertIn("not on the PR", self.phase("close", "again")["reason"])
         self.assertEqual(self.stamps(), [])
+        self.land(reply, state="DISMISSED")
+        self.assertIn("stamp", self.phase("close", "ok")["written"])
 
     def test_a_pr_that_moved_gets_no_review(self):
         self.graded()

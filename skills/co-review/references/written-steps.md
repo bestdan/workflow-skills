@@ -1,7 +1,7 @@
 # Written steps: a round led by Codex
 
 `co-review-round.py` cannot yet read a Codex sub-agent's reply, so a Codex lead runs
-the round by hand, in every mode. Read this file only when Codex leads the session.
+the round by hand, in every mode. Read this file only when Codex leads the session, except that a claude.ai zip session takes items 1 to 3 of [Record the grades](#record-the-grades), as its note says.
 It needs no particular host: the lead can start the reviewers from the command line
 and the reconciler as its own sub-agent.
 

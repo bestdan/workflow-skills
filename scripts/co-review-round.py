@@ -3422,6 +3422,12 @@ DECISIONS = (
 )
 # The same for a --post round, where `post` reads the rest.
 REVIEW = ("findings", "body", "comments", "coverage")
+# The state GitHub gives a review, by the event it was posted with.
+POSTED_STATE = {
+    "APPROVE": "APPROVED",
+    "REQUEST_CHANGES": "CHANGES_REQUESTED",
+    "COMMENT": "COMMENTED",
+}
 # Blocks on where the fixes would be pushed. The PR and its review still stand.
 NO_TARGET = (
     *("default-branch", "unknown-default-branch", "wrong-upstream"),
@@ -3951,9 +3957,11 @@ def find_review(pr: Dict[str, Any], kept: Dict[str, Any], line: str) -> Optional
         return [row.rstrip() for row in str(value or "").strip().splitlines()]
 
     sent = record.read_json(Path(kept["review"]))
+    # One dismissed since it was posted still landed.
+    states = (POSTED_STATE[sent["event"]], "DISMISSED")
     try:
         for row in pages(f"repos/{pr['repo']}/pulls/{pr['pr']}/reviews"):
-            if row.get("commit_id") != sent["commit_id"] or row["state"] == "PENDING":
+            if row.get("commit_id") != sent["commit_id"] or row["state"] not in states:
                 continue
             if plain(row.get("body")) == plain(sent["body"]):
                 return str(row["html_url"])
