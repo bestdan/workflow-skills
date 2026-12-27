@@ -993,6 +993,16 @@ class HostLaunchTests(LaunchCase):
         self.assertEqual(entry["attempt"], 2)
         self.marker_in(entry)
 
+    def test_a_started_codex_child_is_not_explained_again(self):
+        self.codex()
+        custom = {"name": "mine", "command": "cat"}
+        self.start(["codex", custom], "--allow-command", "cat")
+        found, _ = self.launches("--route", "codex", "--no-catalog")
+        self.stamp(found["codex"])
+        reply = self.launch("ok")
+        self.assertNotIn("started", reply["launches"][1])
+        self.assertNotIn("spawn_agent", reply["next"])
+
     def test_a_codex_lead_launches_t3_children_as_before(self):
         self.codex()
         self.start(["codex"])
@@ -3295,6 +3305,17 @@ class SaveReplyTests(RoundCase):
             with self.subTest(changes):
                 self.codex_child("MARKER\nFound it.", **changes)
                 self.save("again", *agy, child=child)
+        # The first request must not show the marker. The next refusal must.
+        self.codex_child("Found it.")
+        proc = ("save-reply", "--run", RUN, "--child", child, *agy)
+        step = self.answer(self.drive(*proc), "again")["next"]
+        self.assertIn("--asked", step)
+        self.assertNotIn("attempt", step)
+        step = self.answer(self.drive(*proc, "--asked"), "again")["next"]
+        marker = f"co-review-child: run={RUN} reviewer=agy attempt=2"
+        digest = hashlib.sha256(marker.encode()).hexdigest()[:12]
+        self.assertIn(marker, step)
+        self.assertIn(f"agy_2_{digest}", step)
         self.codex_child("MARKER\nFound it.")
         self.codex_child("MARKER\nFound it.", file="2")
         self.assertIn("2 files", self.save("again", *agy, child=child))

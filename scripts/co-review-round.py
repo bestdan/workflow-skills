@@ -234,6 +234,8 @@ save-reply
              child thread's ID, or the path Codex's `spawn_agent` returned.
   --attempt  which launch of that child this is, from 1.
   --stopped  as for `record`.
+  --asked    this Codex child has already been asked to send its message again, so
+             another refusal gives its next attempt.
   The child's launch prompt must hold its marker, alone on a line:
       co-review-child: run=<run id> reviewer=<name> attempt=<n>
       co-review-child: run=<run id> role=reconciler attempt=<n>
@@ -243,8 +245,9 @@ save-reply
   Codex saves a sub-agent's launch prompt encrypted. That child is known by its lead's
   session and by its task name, which holds a digest of the marker, and it must start its
   final message with the marker, which is not saved. `launch` and `collect` give a Codex
-  lead the name and the prompt. A child refused for good gets one more attempt, which the
-  answer holds as `relaunch`.
+  lead the name and the prompt. When a refusal cannot be settled with the same child,
+  `collect` and `record` give it one more attempt, which their answer holds as
+  `relaunch`. After a second such refusal, it has failed.
 
 State is <record dir>/<run id>.inputs/round.json, beside the recorder's own
 files, and holds only what they do not. The PR details, the diff and the resolved
@@ -1693,7 +1696,8 @@ def unbound_step(
         return (
             'Ask the same child, with `followup_task`, exactly this: "Send your whole '
             "final message again, starting with the marker line from your own launch "
-            'prompt." When it has finished, run the same command again.'
+            'prompt." When it has finished, run the same command again'
+            + (", with `--asked` added." if by_hand else ".")
         )
     if step == "wait":
         flag = f"--stopped {reviewer}" if reviewer and not by_hand else "--stopped"
@@ -1953,18 +1957,15 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
     except Unbound as exc:
         # Nothing is remembered here, so the lead counts its own launches.
         whose = (args.run, args.reviewer)
-        step = ""
-        if exc.step != "relaunch":
-            step = unbound_step(*whose, args.attempt, exc.step, by_hand=True)
-        if exc.step in ("ask", "relaunch"):
-            step += " If it has been asked before, launch" if step else "Launch"
-            step += " the child again as its next attempt"
-        if exc.step == "relaunch":
-            step += (
-                f", with task name {task_name(*whose, args.attempt + 1)}, `fork_turns` "
-                "`none`, and this line in its prompt, which must ask for the same line "
-                f"first in its final message: {marker_line(*whose, args.attempt + 1)}"
+        if exc.step == "relaunch" or (exc.step == "ask" and args.asked):
+            step = (
+                "Launch the child again as its next attempt, with task name "
+                f"{task_name(*whose, args.attempt + 1)}, `fork_turns` `none`, and this "
+                "line in its prompt, which must ask for the same line first in its "
+                f"final message: {marker_line(*whose, args.attempt + 1)}."
             )
+        else:
+            step = unbound_step(*whose, args.attempt, exc.step, by_hand=True)
         refuse(exc.reason, f"{step}{'' if step.endswith('.') else '.'}")
     raise Done(
         "ok",
@@ -2962,7 +2963,11 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
             if new
             else "Go to step 6 of SKILL.md, and write your own review."
         )
-        + (f" {SPAWN}" if any("task_name" in e for e in launches) and new else "")
+        + (
+            f" {SPAWN}"
+            if any("task_name" in e and "started" not in e for e in launches)
+            else ""
+        )
         + (f" {where}" if where else "")
         + " Step 8 fills in and runs `collect`.",
     )
@@ -4966,6 +4971,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
     who.add_argument("--reconciler", action="store_true")
     p.add_argument("--attempt", type=int, default=1)
     p.add_argument("--stopped", action="store_true", help="Codex shows it stopped")
+    p.add_argument("--asked", action="store_true", help="it was asked to send it again")
     args = parser.parse_args(own)
     if rest and args.phase != "prepare":
         parser.error(f"{args.phase} takes no /co-review arguments")
