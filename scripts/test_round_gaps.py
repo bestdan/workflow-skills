@@ -31,7 +31,7 @@ class RoundGapsTest(unittest.TestCase):
         result = report("5\n\nbad\n")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr, "round-gaps: line 3 is not a number: bad\n")
+        self.assertEqual(result.stderr, "round-gaps: line 3 is not an integer: bad\n")
 
 
 if __name__ == "__main__":

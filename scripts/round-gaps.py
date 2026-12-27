@@ -6,8 +6,8 @@ Reads one epoch second per line on stdin, in any order, and prints:
     rounds=<n> median_gap_s=<seconds> longest_gap_s=<seconds>
 
 Blank lines are ignored. With fewer than two rounds there is no gap, so both
-values are `none` and the exit code is still 0. A line that is not a number is an
-error: exit 2 and name the line.
+values are `none` and the exit code is still 0. A line that is not an integer is
+an error: exit 2 and name the line.
 """
 
 import sys
@@ -24,7 +24,7 @@ def read_starts(lines: List[str]) -> List[int]:
             starts.append(int(line))
         except ValueError:
             print(
-                f"round-gaps: line {number} is not a number: {line.strip()}",
+                f"round-gaps: line {number} is not an integer: {line.strip()}",
                 file=sys.stderr,
             )
             sys.exit(2)
@@ -33,21 +33,6 @@ def read_starts(lines: List[str]) -> List[int]:
 
 def gaps(starts: List[int]) -> List[int]:
     return [later - earlier for earlier, later in zip(starts, starts[1:])]
-
-
-def longest_index(values: List[int]) -> int:
-    """Return the 1-based position of the first longest gap, or 0 for no gaps.
-
-    >>> longest_index([7])
-    1
-    >>> longest_index([5, 2, 5])
-    1
-    >>> longest_index([])
-    0
-    """
-    if not values:
-        return 0
-    return values.index(max(values)) + 1
 
 
 def main() -> int:
