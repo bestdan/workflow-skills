@@ -204,9 +204,7 @@ nothing for a reviewer still `pending`.
 ## Save the run decisions
 
 `co-review-round.py prepare` has already run `mint` and `init` for a round it
-starts, so skip both there and use its `run_id`. When it answers with
-`handed_to: "Chat-only review"` it has run only `mint`: run `init` with that
-`run_id`.
+starts, so skip both there and use its `run_id`.
 
 Use `co-review-record-inputs.py` at the absolute plugin path that SKILL.md
 renders. The commands below share the same `--run-id` from `mint` and use
