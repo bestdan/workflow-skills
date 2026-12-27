@@ -2532,6 +2532,7 @@ class PostCase(PinnedCase):
             # GitHub stores the body without its last newline, and with its own ends.
             "body": sent["body"].strip().replace("\n", "\r\n"),
             "html_url": self.REVIEW_URL,
+            "id": 1,
             **changes,
         }
         self.world(reviews=[row])
@@ -2636,6 +2637,38 @@ class PostTests(PostCase):
         self.assertEqual(self.stamps(), [])
         self.land(reply, state="DISMISSED")
         self.assertIn("stamp", self.phase("close", "ok")["written"])
+
+    def test_the_same_words_from_an_earlier_review_do_not_count(self):
+        self.graded()
+        argv = self.review()
+        self.phase("post", "ask", *argv)
+        self.land(self.phase("post", "ok", "--approved"))
+        self.phase("close", "ok")
+        # The next round on this head says the same, and its own post never lands.
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.phase("post", "ok", "--approved")
+        self.assertIn("not on the PR", self.phase("close", "again")["reason"])
+
+    def test_a_retry_keeps_what_was_asked_for(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        flip = ("--approved", "--event", "REQUEST_CHANGES")
+        self.world(reviews=None)
+        reply = self.phase("post", "again", *flip)
+        self.assertIn(" ".join(flip), reply["next"])
+        shown = self.phase("post", "ask")
+        self.assertEqual(shown["event"], "APPROVE")
+        self.assertEqual(
+            json.loads(Path(shown["review"]).read_text())["event"], "APPROVE"
+        )
+        self.world(reviews=[])
+        self.assertEqual(self.phase("post", "ok", *flip)["event"], flip[-1])
+        self.world(reviews=None)
+        for phase, argv in (("post", self.review()), ("close", ("--declined",))):
+            with self.subTest(phase=phase):
+                reply = self.phase(phase, "again", *argv)
+                self.assertIn(" ".join(argv), reply["next"])
 
     def test_a_pr_that_moved_gets_no_review(self):
         self.graded()

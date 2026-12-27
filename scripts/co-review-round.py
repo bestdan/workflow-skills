@@ -3824,12 +3824,17 @@ def recover(pr: Dict[str, Any], fix: str, what: str) -> NoReturn:
     )
 
 
-def post(args: argparse.Namespace) -> NoReturn:
+def post_again(args: argparse.Namespace) -> str:
+    """This `post` as it was run, for the answers that say to run it once more."""
     given = ["--decisions", args.decisions] if args.decisions else []
     given += ["--approved"] if args.approved else []
     given += ["--event", args.event] if args.event else []
     given += ["--comment-requested-by-user"] if args.comment_requested_by_user else []
-    run_phase(args, command("post", "--run", args.run, *given), post_round)
+    return command("post", "--run", args.run, *given)
+
+
+def post(args: argparse.Namespace) -> NoReturn:
+    run_phase(args, post_again(args), post_round)
 
 
 def post_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
@@ -3838,7 +3843,7 @@ def post_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
     line = command("post", "--run", run_id)
     closing = command("close", "--run", run_id)
     kept = state.get("review")
-    if kept and kept["given"] and find_review(pr, kept, line):
+    if kept and kept["given"] and find_review(pr, kept, post_again(args)):
         again("this round's review is already on the PR", f"Finish it: {closing}")
     if args.decisions:
         kept = build_review(run_id, pr, args.decisions)
@@ -3865,9 +3870,11 @@ def post_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
             f"findings, change the file and run: {line} --decisions FILE If they want "
             f"nothing posted, run: {closing} --declined",
         )
+    require_publishable(pr, post_again(args))
+    if not kept["given"]:
+        kept["before"] = [row["id"] for row in reviews_on(pr, post_again(args))]
     if args.event:
         kept["event"] = write_payload(kept, pr, args)
-    require_publishable(pr, line + (" --approved" if args.approved else ""))
     kept["given"] = True
     save_fields(run_id, review=kept)
     where = f"repos/{pr['repo']}/pulls/{pr['pr']}/reviews"
@@ -3950,6 +3957,13 @@ def write_payload(
     return str(json.loads(out)["event"])
 
 
+def reviews_on(pr: Dict[str, Any], line: str) -> List[Dict[str, Any]]:
+    try:
+        return list(pages(f"repos/{pr['repo']}/pulls/{pr['pr']}/reviews"))
+    except ValueError as exc:
+        again(f"could not read the PR's reviews: {exc}", f"Run this once more: {line}")
+
+
 def find_review(pr: Dict[str, Any], kept: Dict[str, Any], line: str) -> Optional[str]:
     """The URL of this round's review, once it is on the PR."""
 
@@ -3959,14 +3973,14 @@ def find_review(pr: Dict[str, Any], kept: Dict[str, Any], line: str) -> Optional
     sent = record.read_json(Path(kept["review"]))
     # One dismissed since it was posted still landed.
     states = (POSTED_STATE[sent["event"]], "DISMISSED")
-    try:
-        for row in pages(f"repos/{pr['repo']}/pulls/{pr['pr']}/reviews"):
-            if row.get("commit_id") != sent["commit_id"] or row["state"] not in states:
-                continue
-            if plain(row.get("body")) == plain(sent["body"]):
-                return str(row["html_url"])
-    except ValueError as exc:
-        again(f"could not read the PR's reviews: {exc}", f"Run this once more: {line}")
+    for row in reviews_on(pr, line):
+        # An earlier round, or someone else, can have left the same words.
+        if row["id"] in kept["before"]:
+            continue
+        if row.get("commit_id") != sent["commit_id"] or row["state"] not in states:
+            continue
+        if plain(row.get("body")) == plain(sent["body"]):
+            return str(row["html_url"])
     return None
 
 
@@ -3976,7 +3990,8 @@ def close_post(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
     pr = require_grades(run_id, state)
     kept = state.get("review")
     line = command("close", "--run", run_id)
-    url = find_review(pr, kept, line) if kept and kept["given"] else None
+    retry = f"{line} --declined" if args.declined else line
+    url = find_review(pr, kept, retry) if kept and kept["given"] else None
     if args.declined:
         if url:
             again(
