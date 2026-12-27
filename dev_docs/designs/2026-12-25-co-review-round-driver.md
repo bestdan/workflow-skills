@@ -212,11 +212,13 @@ returns the stamp's line as `summary`: the stamp and the carry in step 12 must r
 **What PR 7 settled.** One decisions file serves `fix-check` and `close`. With it,
 `fix-check` returns the overview's verdict, and `--with-edits` returns what changed, so
 a round needs neither the separate roll-up nor the separate tree check. `fix-check` and
-`push` end the round only when the PR moved; a block on the checkout or on the push
-target is `again`. A block that comes from the sandbox's placeholder files names them.
-`push` takes the checkout's HEAD unless told otherwise, and `close` remembers its
-decisions, so neither needs a shell variable. `close` answers `again` when a write fails,
-as `record` does. With nothing pushed, a merged PR ends the round without publishing.
+`push` end the round when the PR moved, merged or closed, or on another block the agent
+cannot put right; a block on the checkout or on the push target is `again`. A
+`fix-check` that passes forgets a fix commit that never reached the PR, so a withdrawn
+fix does not keep the round from closing. A block that comes from the sandbox's
+placeholder files names them. `push` takes the checkout's HEAD unless told otherwise,
+and `close` remembers its decisions, so neither needs a shell variable. `close` answers
+`again` when a write fails, as `record` does. With nothing pushed, a merged PR ends the round without publishing.
 `next --pr` offers only rounds that began on the installed version and lists the others,
 because rounds from before `close` existed left no sign that they had finished.
 

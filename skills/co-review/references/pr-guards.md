@@ -130,8 +130,10 @@ follow-up recovery. After a successful push, run `base-target` before checking
 whether a merge raced it. Pass the base branch saved in step 3. This guard
 checks the live PR's base branch and resolves the single fetch remote that
 addresses the PR's repository. Use its `base-remote` output even when the
-head push remote is different. If no unique base remote exists, or the guard
-otherwise blocks, stop and report the local fix commit.
+head push remote is different. While the PR is open there is nothing to
+compare, so a missing or ambiguous base remote does not matter. Once the PR has
+merged or closed, that block means stop and report the local fix commit. So does
+any other block, whatever the PR's state.
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh" verify --pr <n> --commit <fix-sha> --repo <owner/name> --base '<baseRefName>' --remote '<base-remote>'

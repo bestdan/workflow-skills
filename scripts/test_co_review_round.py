@@ -1727,6 +1727,8 @@ class CloseTests(CloseCase):
         self.assertNotIn("land-pr-shadow.sh", reply["next"])
         self.assertEqual((len(self.stamps()), self.outcome()), (1, "declined"))
         self.phase("close", "ok", "--declined")
+        reply = self.phase("close", "again", *self.decide())
+        self.assertIn("was declined", reply["reason"])
 
     def test_an_unattended_round_gets_no_shadow_landing(self):
         state = self.saved(self.run_id)
@@ -1744,6 +1746,9 @@ class CloseTests(CloseCase):
         reply = self.phase("close", "again")
         self.assertEqual(list(reply["failed"]), ["carry"])
         self.assertIn("502", reply["failed"]["carry"])
+        self.assertNotIn("land-pr-shadow.sh", reply["next"])
+        reply = self.phase("close", "again", "--declined")
+        self.assertIn("already on the PR", reply["reason"])
         self.assertIsNone(self.outcome())
         self.assertIn("close --run", self.phase("next", "ok")["next"])
         stamps = len(self.stamps())
@@ -1763,6 +1768,7 @@ class CloseTests(CloseCase):
             ({"consult_calls": None}, "`consult_calls`"),
             ({"consult_calls": [{"confidence": 1}]}, "consult call"),
             ({"typo": 1}, "unknown key typo"),
+            ({"applied_behavioural": 1}, "must be 0"),
         ):
             with self.subTest(why=why):
                 reply = self.phase(
@@ -1822,6 +1828,29 @@ class FixGuardTests(CloseCase):
             self.assertEqual(self.phase(name, "ok")["fix_commit"], fix)
         self.phase("close", "ok", *self.decide())
 
+    def test_a_fix_withdrawn_before_the_push_leaves_a_round_that_can_close(self):
+        self.phase("fix-check", "ok", *self.decide())
+        self.commit()
+        self.phase("push", "ok")
+        # This saves decisions that count on the fix.
+        self.phase("close", "again", *self.decide())
+        self.git("reset", "-q", "--hard", self.head)
+        reply = self.phase("close", "again", *self.decide("deferred"))
+        self.assertIn("fix-check --run", reply["reason"])
+        self.phase("fix-check", "ok")
+        self.assertIn("no decisions", self.phase("close", "again")["reason"])
+        reply = self.phase("close", "ok", *self.decide("deferred"))
+        self.assertNotIn("fix_commit", reply)
+        self.assertEqual(len(self.stamps()), 2)
+
+    def test_a_folder_is_not_taken_for_a_sandbox_file(self):
+        nested = self.repo / ".nested"
+        nested.mkdir()
+        self.git("init", "-q", str(nested))
+        reply = self.phase("fix-check", "again")
+        self.assertIn(".nested/", reply["next"])
+        self.assertNotIn("sandbox", reply["next"])
+
     def test_a_pr_that_moved_ends_the_round(self):
         self.live("c" * 40)
         self.assertIn("head-moved", self.phase("fix-check", "stop")["reason"])
@@ -1862,6 +1891,32 @@ class LandedTests(CloseCase):
         reply = self.phase("close", "ok", *self.decide())
         self.assertIn("main has the fix", reply["next"])
         self.assertEqual((len(self.stamps()), self.outcome()), (1, "completed"))
+
+    def test_a_push_check_after_the_merge_goes_on_to_close(self):
+        fix = self.pushed()
+        self.merge("a.py")
+        self.live(fix, state="MERGED")
+        # What `next` tells a session that lost its place to run.
+        self.assertIn("push --run", self.phase("next", "ok")["next"])
+        reply = self.phase("push", "ok")
+        self.assertIn("close --run", reply["next"])
+        self.phase("close", "ok", *self.decide())
+        self.assertEqual(self.outcome(), "completed")
+
+    def test_only_a_pr_that_has_ended_needs_a_remote_for_its_base(self):
+        fix = self.pushed()
+        # Two remotes for one repo, so neither is the one to compare with.
+        self.git("remote", "add", "twin", self.git("remote", "get-url", "origin"))
+        self.phase("close", "ok", *self.decide())
+        self.assertEqual(self.outcome(), "completed")
+        self.assertIn(f"head={fix}", self.stamps()[-1])
+
+    def test_a_merge_without_a_remote_for_the_base_is_reported(self):
+        self.pushed()
+        self.git("remote", "add", "twin", self.git("remote", "get-url", "origin"))
+        self.live(state="MERGED")
+        reply = self.phase("close", "stop", *self.decide())
+        self.assertIn("could not check that the fix landed", reply["reason"])
 
     def test_an_open_pr_with_another_head_is_refused(self):
         self.pushed()

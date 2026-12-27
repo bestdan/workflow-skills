@@ -209,8 +209,9 @@ This is what `co-review-round.py fix-check`, `push` and `close` do for the round
 
 1. **The overview verdict.** Pass step 9's array of `decoration` and `disposition`
    on stdin to `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py" roll-up --stage 9`
-   and use its JSON verdict. Post mode adds `--post`; propose its `event`. Post,
-   GitHub Actions and chat-only rounds take no more of this list.
+   and use its JSON verdict. Post mode adds `--post`; propose its `event`. Post
+   and chat-only rounds take no more of this list, and GitHub Actions rounds
+   [finish their own way](pr-guards.md#github-actions).
 2. **Before the first edit,** guard `fix` must pass. Pin its
    [push target](pr-guards.md#push-and-recovery).
 3. **Before a later batch, and before staging,** run guard `fix --with-edits` with the
@@ -222,8 +223,7 @@ This is what `co-review-round.py fix-check`, `push` and `close` do for the round
 5. **After committing,** run guard `push` immediately before the approved push, and
    follow [push and recovery](pr-guards.md#push-and-recovery).
 6. **Finish a default PR round** per [review publication](pr-guards.md#review-publication).
-   GitHub Actions rounds [finish their own way](pr-guards.md#github-actions). A local
-   round publishes nothing. Report failures on the reviewer line.
+   A local round publishes nothing. Report failures on the reviewer line.
 
 ### The config folder
 
