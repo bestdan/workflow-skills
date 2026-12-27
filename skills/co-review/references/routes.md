@@ -10,6 +10,7 @@ a catalog. Its telemetry and upload checks apply to the local CLI.
 
 On a host-managed route, use that host's catalog and launcher. For T3, use the
 [child-task registry and dispatch instructions](../../../scripts/agent-host-t3.md).
+A Codex lead without T3 can start its own sub-agents: see [below](#codexs-own-sub-agents).
 Other hosts can supply a snapshot of their selected provider directly:
 
 ```json
@@ -65,6 +66,16 @@ the listing that authorized that launch (filtered if searched) as
 `--provider-instance <reviewer>=<instance>` naming the instance that rejected it.
 It retries once with an approved served replacement, else skips that reviewer.
 After calling again, dispatch only what was not already dispatched.
+
+## Codex's own sub-agents
+
+A Codex lead that runs the round on the driver passes `--route codex`, with a snapshot of
+what `list_agent_models` returned as `--catalog`, or `--no-catalog`. `launch` and `collect`
+then give each child a `task_name`, `fork_turns` and `prompt`. Pass them to `spawn_agent`
+unchanged: the driver takes the reply only from a child with that name, and one whose
+final message starts with the marker line in its prompt. The child's ID is the path that
+`spawn_agent` returns. When `collect` or `record` refuses a child, its answer says what to
+do, and holds the next launch as `relaunch` when there is one.
 
 ## Codex with repo access
 
@@ -137,8 +148,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run
 - `again` saved nothing. Do what `next` says.
 - If a permission check refuses the command, report that. Never copy the reply another way:
   record the reviewer as failed with that reason.
-- **A Codex sub-agent** has no such command yet: save its completed text to that file
-  yourself.
+- **A Codex sub-agent** started on the written steps has no name that this command knows:
+  save its completed text to that file yourself.
 
 ## Recording the outcome
 
