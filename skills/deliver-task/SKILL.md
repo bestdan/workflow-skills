@@ -261,7 +261,7 @@ paths are absolute, and left with `ExitWorktree` (`keep`) when the task ends: [`
 
 1. **Route the worker.** [`when-to-route.md`](../select-coder/when-to-route.md)
    says whether this task must be routed (above 2 points, it must) and which
-   `Coder:` line the PR body carries. In place, skip item 2. To route, pass the
+   `Coder:` line the PR body carries. In place, write the code yourself on the task branch, then go to item 3. To route, pass the
    task's **content** (the card body or issue description, not the bare slug/id)
    to `select-coder --non-interactive` via the `Skill` tool. If
    the same `--run-state` says `run_profile: less-claude`, invoke

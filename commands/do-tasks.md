@@ -71,7 +71,9 @@ claims one specific issue.
 Wherever this command or a handler file says "do the work", first apply
 `${CLAUDE_PLUGIN_ROOT}/skills/select-coder/when-to-route.md`: a task above 2
 points goes to a routed coder, and every PR body carries a `Coder:` line that is
-checked before hand-off. A `--remote` session applies the same rule itself.
+checked before hand-off. `--remote` sessions are exempt: their VM has no plugin to
+route or check with, so their brief has them write the code and put
+`Coder: in place (unreachable)` in the PR body.
 
 ### Claim / execute split (`--claim-only`, `--no-claim`)
 
@@ -636,7 +638,8 @@ capability is actually visible — inside the remote session** — via two concr
    (both probed 2026-09-05 and after, `dev_docs/research/2026-09-05-cloud-session-plugin-and-proxy.md`
    findings 1 and 9; see §4's gate), **and** a fresh clone has no local task config
    (`/task-config` gitignores `dev_docs/tasks/` by default) — so
-   inline the issue identifier, the claim+execute instructions, **and** the
+   inline the issue identifier, the claim+execute instructions, the PR body's
+   `Coder: in place (unreachable)` line, **and** the
    already-resolved **non-secret** Linear config the single-issue flow needs (the
    resolved `team`, `base_branch`, the issue's project scope, and its applicable
    `wip_limit`/`max_estimate`), mirroring the inline-prompt pattern in

@@ -60,21 +60,27 @@ class CoderLineTest(unittest.TestCase):
             "  ````md\n```\nCoder: example:model\n<!--\n````\n"
             "<!--\n~~~\nCoder: example:model\n-->\n"
             "~~~text\nCoder: example:model\n~~~\n"
-            "Coder: cao-codex:gpt-6.2-sol"
+            "Coder: cao-codex:gpt-6.2-sol (cli)"
         )
 
     def test_missing_and_duplicate(self):
         self.check("Example Coder: example:model", status=1)
-        self.check("Coder: a:b\nCoder: c:d", status=1)
+        self.check("Coder: a:b (cli)\nCoder: c:d (cli)", status=1)
 
     def test_invalid_value(self):
-        for value in ("in place (easy)", ":model", "backend:", "backend: (cli)"):
+        for value in (
+            "in place (easy)",
+            ":model (cli)",
+            "backend: (cli)",
+            "backend:model",
+            "agy:Gemini 4 Neon (High)",
+        ):
             with self.subTest(value=value):
                 self.check(f"Coder: {value}", "0", status=1)
 
     def test_usage_and_file_errors(self):
         for points in ("-1", "2.5", "many"):
-            self.check("Coder: a:b", points, status=2)
+            self.check("Coder: a:b (cli)", points, status=2)
         self.check(None, status=2)
 
 

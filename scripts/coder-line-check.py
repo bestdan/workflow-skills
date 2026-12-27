@@ -4,9 +4,10 @@
 Usage:
   python3 scripts/coder-line-check.py --body-file <path> --points <n|unknown> [--less-claude]
 
-Require exactly one visible Coder: line naming backend:model with an optional
-route, or "in place (routed)" or "in place (unreachable)". "in place (small)"
-requires a known estimate of at most two points and no --less-claude.
+Require exactly one visible Coder: line naming backend:model and its route,
+(t3), (cli) or (agent), or "in place (routed)" or "in place (unreachable)".
+"in place (small)" requires a known estimate of at most two points and no
+--less-claude.
 
 Exit 0 prints CODER_LINE: ok <value>. Exit 1 prints CODER_LINE: fail <reason>.
 Exit 2 reports invalid arguments or an unreadable body on stderr.
@@ -51,8 +52,8 @@ def problem(values: list[str], points: str, less_claude: bool) -> str:
         return ""
     elif value.startswith("in place ") or value == "in place":
         return "use an in-place reason of small, routed or unreachable"
-    elif not re.fullmatch(r"[^:\s]+:\S.*", value):
-        return "record Coder: <backend>:<model> or Coder: in place (<reason>)"
+    elif not re.fullmatch(r"[^:\s]+:\S.* \((?:t3|cli|agent)\)", value):
+        return "record Coder: <backend>:<model> (t3|cli|agent) or Coder: in place (<reason>)"
     return ""
 
 

@@ -27,7 +27,7 @@ A coder that fails is not `unreachable`. Follow the retry rule in
 Put one line in the PR body, saying who wrote the diff:
 
 - `Coder: codex:gpt-6.3-astra (t3)`: a routed coder, and how it was dispatched
-  (`t3`, `cli` or `agent`)
+  (`t3`, `cli` or `agent`; a custom `command:` coder is `cli`)
 - `Coder: in place (small)`: one of the three reasons above
 
 Before hand-off, check the body:
