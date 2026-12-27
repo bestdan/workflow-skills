@@ -10,12 +10,14 @@ Usage:
   co-review-round.py prepare --coordinator-model <m> [--no-handoff]
       [--after-route] [--reviewers <a,b>|none] [--invoked-at <epoch>]
       -- <the /co-review arguments>
+  co-review-round.py launch --run <id> --route <cli or the host's route>
+      [--catalog <file> | --no-catalog] [<answers, below>]
   co-review-round.py abort --run <id> --reason <text>
   co-review-round.py next --run <id>
   co-review-round.py save-reply --run <id> --child <child id>
       (--reviewer <name> | --reconciler) [--attempt <n>]
 
-Run every phase from the session's own checkout. `prepare` and `abort` need the
+Run every phase from the session's own checkout. `prepare`, `launch` and `abort` need the
 network, so run them outside the sandbox; `next` only reads. `save-reply` needs
 to be outside it only for a T3 child.
 
@@ -44,6 +46,32 @@ prepare
   --after-route  the rerun after entering the worktree `prepare` named.
   --invoked-at   when the first `prepare` of this invocation began. The rerun
                  commands carry it.
+
+launch
+  Picks the reviewers that can run, builds their input, saves the reviewer plan
+  with the awaited bot in it, scores the change's complexity and runs the PR
+  guard. Hands back one launch for each reviewer, and starts none: the agent runs
+  each line, so the harness's approval rules see it. Run it after the bot wait.
+  Answers are remembered, so a rerun carries only the new one. A rerun gives no
+  line for a reviewer that has started. A `stop` also aborts the round.
+  --route     who launches the reviewers. See references/routes.md.
+  --catalog   the host's listing, saved to a file. --no-catalog says it has none.
+  --book      the line that `book`'s gate printed.
+  --approve   <custom reviewer>, to run its command, or <reviewer>=<model>, to let
+              that model replace its pin. --decline <reviewer> goes on without it.
+  --searched  <reviewer>=<file>, the lookup that `launch` asked for.
+  --provider-instance, --pin
+              <reviewer>=<value>, the host account to use, or the model to ask for
+              when the config names none.
+  --without-conventions
+              go on when the review conventions cannot be attached.
+  Three report a launch that was refused, and change only that reviewer's. Under
+  cheap-single, the next candidate can then take its place:
+  --diff-only codex      the harness refused codex's repo-access line.
+  --rejected <reviewer>  the host answered model_unavailable. Give its current
+                         listing as --catalog.
+  --failed <reviewer>[=<status>]
+                         the host refused it before it started, for another reason.
 
 abort
   Marks the round aborted, and posts `failure` if this round's own pending
@@ -80,13 +108,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import fcntl
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -125,6 +156,7 @@ def load(name: str) -> Any:
 
 
 args_script = load("co-review-args")
+dispatch_script = load("coreview-dispatch")
 guard_script = load("coreview-pr-guard")
 record = load("co-review-record-inputs")
 status_script = load("co-review-status")
@@ -141,6 +173,10 @@ class Done(Exception):
 
 def stop(reason: str, step: str = "Report the reason and end the round.") -> NoReturn:
     raise Done("stop", reason=reason, next=step)
+
+
+def again(reason: str, step: str) -> NoReturn:
+    raise Done("again", reason=reason, next=step)
 
 
 # --- child processes --------------------------------------------------------
@@ -631,7 +667,25 @@ def finish_prepare(
         "answer": answer.answer,
     }
     with round_lock(state["run_id"]) as path:
+        # `abort` can have run while the pending status was being posted. Then
+        # the round stays aborted, and that status is still to be failed.
+        saved = record.read_json(path, {})
+        aborted = saved.get("outcome") == "aborted"
+        if aborted:
+            if saved["pending"] != "resolved":
+                saved["pending"] = state["pending"]
+            state = saved
         record.write_json(path, state)
+    if aborted:
+        posted, why = settle_status(state["run_id"], state["abort_reason"])
+        raise Done(
+            "stop",
+            run_id=state["run_id"],
+            reason=f"the round was aborted: {state['abort_reason']}",
+            status_posted=posted,
+            **({} if posted else {"status_reason": why}),
+            next="Report the reason and end the round.",
+        )
     raise answer
 
 
@@ -640,15 +694,20 @@ def finish_prepare(
 
 def live_status(repo: str, sha: str) -> Optional[Dict[str, Any]]:
     """The newest co-review status on the commit, or None when it has none."""
-    code, out, err = text(
-        ["gh", "api", f"repos/{repo}/commits/{sha}/statuses?per_page=100"]
-    )
-    if code != 0:
-        raise ValueError(last_line(err) or f"gh exited {code}")
-    # GitHub lists the newest first.
-    return next(
-        (s for s in json.loads(out) if s.get("context") == status_script.CONTEXT), None
-    )
+    size = 100
+    for page in itertools.count(1):
+        where = f"repos/{repo}/commits/{sha}/statuses?per_page={size}&page={page}"
+        code, out, err = text(["gh", "api", where])
+        if code != 0:
+            raise ValueError(last_line(err) or f"gh exited {code}")
+        # GitHub lists the newest first.
+        listed = json.loads(out)
+        for status in listed:
+            if status.get("context") == status_script.CONTEXT:
+                return dict(status)
+        if len(listed) < size:
+            break
+    return None
 
 
 def fail_status(state: Dict[str, Any], reason: str) -> Tuple[bool, str]:
@@ -680,23 +739,39 @@ def fail_status(state: Dict[str, Any], reason: str) -> Tuple[bool, str]:
     return (True, "") if code == 0 else (False, last_line(out) or last_line(err))
 
 
-def abort(args: argparse.Namespace) -> NoReturn:
-    state = saved_round(args.run)
+def settle_status(run_id: str, reason: str) -> Tuple[bool, str]:
+    """Fail an ended round's pending status. Returns (posted, why not)."""
+    state = saved_round(run_id)
     # A repeated abort answers as the first one did.
-    posted = state["pending"] == "resolved"
-    why = "this round posted no pending status"
+    if state["pending"] == "resolved":
+        return True, ""
     # A failed or interrupted post may still have reached GitHub.
-    if state["pending"] in ("posting", "posted", "failed"):
-        try:
-            posted, why = fail_status(state, args.reason)
-        except record.InputError as exc:
-            why = str(exc)
-    with round_lock(args.run) as path:
+    if state["pending"] not in ("posting", "posted", "failed"):
+        return False, "this round posted no pending status"
+    try:
+        posted, why = fail_status(state, reason)
+    except record.InputError as exc:
+        return False, str(exc)
+    if posted:
+        with round_lock(run_id) as path:
+            record.write_json(path, {**record.read_json(path), "pending": "resolved"})
+    return posted, why
+
+
+def end_round(run_id: str, reason: str) -> Tuple[bool, str]:
+    """Mark the round aborted, then fail its status. The mark comes first, so a
+    phase still running sees it. The lock is not held while GitHub is called."""
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
         state["outcome"] = "aborted"
-        state.setdefault("abort_reason", args.reason)
-        if posted:
-            state["pending"] = "resolved"
+        state.setdefault("abort_reason", reason)
         record.write_json(path, state)
+    return settle_status(run_id, reason)
+
+
+def abort(args: argparse.Namespace) -> NoReturn:
+    saved_round(args.run)
+    posted, why = end_round(args.run, args.reason)
     raise Done(
         "ok",
         run_id=args.run,
@@ -725,14 +800,28 @@ def next_step(args: argparse.Namespace) -> NoReturn:
             next=f"Abort this round: {command('abort', '--run', args.run)} "
             "--reason 'prepare was interrupted'. Then run `prepare` again.",
         )
+    if "launch" in state["phases"]:
+        step = (
+            "`launch` finished. For its launches, and which have started, run this "
+            f"from the checkout: {launch_line(args.run)} The steps after it are "
+            "written ones, which leave no mark here. Continue after the last one "
+            "that ran."
+        )
+    elif "launch" in state:
+        step = (
+            f"`launch` is not finished. From the checkout, run: {launch_line(args.run)}"
+        )
+    else:
+        step = (
+            "`prepare` finished. If the bot wait has not run, take the step in "
+            "`prepare.next`. Then take step 4 of SKILL.md, `launch`."
+        )
     raise Done(
         "ok",
         **fields,
         checkout=state["checkout"],
         prepare=finished["answer"],
-        next="`prepare` finished. The steps after it are written ones, which leave "
-        "no mark here. If none has run yet, take the step in `prepare.next`. "
-        "Otherwise continue after the last one that did.",
+        next=step,
     )
 
 
@@ -743,7 +832,7 @@ MARKER = "co-review-child:"
 
 def refuse(reason: str, step: str) -> NoReturn:
     """Save nothing. Every refusal here is one the agent can act on."""
-    raise Done("again", reason=reason, next=f"Nothing was saved. {step}")
+    again(reason, f"Nothing was saved. {step}")
 
 
 def blocks(message: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -932,6 +1021,808 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
     )
 
 
+# --- launch -----------------------------------------------------------------
+
+# The bot every PR round waits for. The recorder refuses a reviewer that the plan
+# does not name, so it is planned whether or not anyone requested it.
+BOT = record.reviewer_name("bot:copilot")
+# Checkout blocks a person can clear. The round can go on once they have.
+FIXABLE = ("dirty-checkout", "detached-head", "wrong-branch", "checkout-head-moved")
+UNSELECTED = "another reviewer was selected"
+# `co-review-route.py` wants a pin for each reviewer. Copilot has none: `auto` is
+# its own default routing.
+NO_PIN = "auto"
+
+
+def launch_line(run_id: str, *extra: str) -> str:
+    return command("launch", "--run", run_id, *extra)
+
+
+def save_launch(run_id: str, plan: Dict[str, Any], finished: bool = False) -> None:
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        if state["outcome"] == "aborted":
+            stop("the round was aborted while `launch` ran")
+        state["launch"] = plan
+        state["phases"].pop("launch", None)
+        if finished:
+            facts = json.dumps(plan["facts"], sort_keys=True)
+            state["phases"]["launch"] = {
+                "inputs": hashlib.sha256(facts.encode()).hexdigest(),
+                "finished_at": int(time.time()),
+            }
+        record.write_json(path, state)
+
+
+def launch(args: argparse.Namespace) -> NoReturn:
+    state = saved_round(args.run)
+    stop_if_aborted(state)
+    if state["outcome"]:
+        stop("this round was handed to the written steps", "Continue it there.")
+    if "prepare" not in state["phases"]:
+        stop(
+            "`prepare` did not finish",
+            f"Abort this round: {command('abort', '--run', args.run)} "
+            "--reason 'prepare was interrupted'. Then run `prepare` again.",
+        )
+    lock = record.state_dir(record.DEFAULT_DIR, args.run) / ".launch.lock"
+    # Not `round_lock`: `abort` takes that, and must not wait for a launch.
+    with lock.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            launch_round(args, saved_round(args.run))
+        except (record.InputError, dispatch_script.Refused) as exc:
+            again(str(exc), f"Fix that, then run: {launch_line(args.run)}")
+        except OSError as exc:
+            again(
+                f"could not read or write a file: {exc}",
+                f"Fix that, then run: {launch_line(args.run)}",
+            )
+        except Done as done:
+            if done.answer["result"] != "stop":
+                raise
+            posted, why = end_round(args.run, done.answer["reason"])
+            raise Done(
+                "stop",
+                reason=done.answer["reason"],
+                status_posted=posted,
+                **({} if posted else {"status_reason": why}),
+                next=f"Cancel any reviewer that has started. {done.answer['next']}",
+            )
+
+
+def launch_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    run_id = args.run
+    meta = record.load_meta(record.state_dir(record.DEFAULT_DIR, run_id), run_id)
+    version = record.plugin_version(SCRIPTS.parent)
+    if meta["co_review_version"] != version:
+        stop(
+            f"the round began on plugin {meta['co_review_version']}, and this is "
+            f"{version}",
+            "Report the reason and start a new round.",
+        )
+    here = text(["git", "rev-parse", "--show-toplevel"])[1]
+    if here != state["checkout"]:
+        again(
+            f"this is {here or 'no checkout'}, not the round's own",
+            f"Go back to {state['checkout']} and run the same command there.",
+        )
+    plan = state.get("launch") or {
+        "facts": {},
+        "entries": {},
+        "attempts": {},
+        "search": {},
+        "recorded": {},
+    }
+    plan = learn(args, plan, state)
+    finished = "launch" in state["phases"] and not plan.pop("reopened", False)
+    plan.pop("reopened", None)
+    if not finished:
+        save_launch(run_id, plan)
+        settle_reviewers(run_id, state, plan)
+        record_plan(run_id, state, plan)
+        if "report" not in plan:
+            plan["report"] = report(state)
+    if not finished or any(unstarted(run_id, e) for e in plan["entries"].values()):
+        check_dispatch(run_id, state)
+    if not finished:
+        save_launch(run_id, plan, finished=True)
+    # An abort can land during the calls above, and a finished launch saves nothing.
+    stop_if_aborted(saved_round(run_id))
+    answer_launch(run_id, plan)
+
+
+def stop_if_aborted(state: Dict[str, Any]) -> None:
+    if state["outcome"] == "aborted":
+        stop(f"the round was aborted: {state['abort_reason']}")
+
+
+def check_dispatch(run_id: str, state: Dict[str, Any]) -> None:
+    pr = state["phases"]["prepare"]["answer"]
+    reason = guard("dispatch", pr, f"--base={pr['base_sha']}")
+    if reason == "read-failed":
+        again(
+            "the PR guard could not read the PR",
+            f"Run this once more: {launch_line(run_id)} If it repeats, abort the round.",
+        )
+    if reason in FIXABLE and state["args"]["interactive"]:
+        again(
+            f"PR guard dispatch: {reason}",
+            "Put the checkout back on the reviewed commit, clean, without a stash. "
+            f"Then run: {launch_line(run_id)} If that is not possible, abort the "
+            "round.",
+        )
+    if reason:
+        stop(
+            f"PR guard dispatch: {reason}",
+            "Report the reason. The ways to continue are in "
+            f"{SKILL / 'references' / 'pr-guards.md'}.",
+        )
+
+
+# What the caller has found out, kept so that a rerun carries only what is new.
+
+
+def save_listing(run_id: str, given: str) -> str:
+    """Keep a copy of a host listing: a later call can still need this one."""
+    try:
+        data = Path(given).read_bytes()
+        json.loads(data)
+    except (OSError, ValueError) as exc:
+        again(
+            f"cannot read the host's listing {given}: {exc}",
+            "Save it as JSON and run the same command again.",
+        )
+    digest = hashlib.sha256(data).hexdigest()[:12]
+    return replace_private(f"round.{run_id}.listing-{digest}.json", data)
+
+
+def learn(
+    args: argparse.Namespace, saved: Dict[str, Any], state: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The saved plan with this call's answers in it. Changes nothing on disk but
+    listings and the stamp of a launch the host refused."""
+    run_id = args.run
+    plan = copy.deepcopy(saved)
+    facts, entries = plan["facts"], plan["entries"]
+    kinds = {r["name"]: r["kind"] for r in state["args"]["reviewers"]}
+    keyed = (args.searched, args.provider_instance, args.pin, args.approve)
+    named = [name for flag in keyed for name, _ in flag] + args.decline
+    named += [args.rejected, args.failed[0], args.diff_only]
+    for name in named:
+        if name and name not in kinds:
+            again(
+                f"{name} is not one of this round's reviewers: {', '.join(kinds)}",
+                "Check the name and run the command again.",
+            )
+
+    if args.route:
+        if entries and args.route != facts.get("route"):
+            again(
+                f"this round's reviewers were launched on route {facts.get('route')}",
+                f"Run it without `--route`: {launch_line(run_id)}",
+            )
+        facts["route"] = args.route
+    stale = reopen(args, plan)
+    if args.catalog:
+        listing = save_listing(run_id, args.catalog)
+        if args.rejected:
+            if stale:
+                # Keep the listing that authorized the refused launch.
+                before = facts.get("listings", {}).get(args.rejected)
+                before = before or facts.get("catalog")
+                if before:
+                    facts.setdefault("authorized", {})[args.rejected] = before
+                facts.get("searched", {}).pop(args.rejected, None)
+            facts.setdefault("listings", {})[args.rejected] = listing
+        else:
+            facts["catalog"] = listing
+    if args.no_catalog:
+        facts["no_catalog"] = True
+    for name, value in args.searched:
+        if name not in plan["search"]:
+            again(
+                f"no lookup was asked for {name}",
+                f"Run this without `--searched`: {launch_line(run_id)}",
+            )
+        facts.setdefault("listings", {})[name] = save_listing(run_id, value)
+        facts.setdefault("searched", {})[name] = plan["search"][name]
+    for flag, values in (
+        ("instances", args.provider_instance),
+        ("pins", args.pin),
+        ("approved", args.approve),
+    ):
+        for name, value in values:
+            facts.setdefault(flag, {})[name] = value
+    for name, value in args.approve:
+        if (kinds[name] == "custom") != (value is None):
+            again(
+                f"--approve {name} does not fit a {kinds[name]} reviewer",
+                "A custom command is approved by name, and a replacement model as "
+                "<reviewer>=<model>.",
+            )
+        if not state["args"]["interactive"]:
+            again(
+                "nobody is here to approve anything",
+                f"Run it without `--approve`: {launch_line(run_id)}",
+            )
+    declined = set(facts.get("declined", [])) | set(args.decline)
+    if declined:
+        facts["declined"] = sorted(declined)
+    if args.book:
+        facts["book"] = args.book
+    if args.without_conventions:
+        facts["without_conventions"] = True
+
+    if "launch" in state["phases"] and not stale and facts != saved["facts"]:
+        again(
+            "`launch` has already finished with other answers",
+            f"Its launches stand. To see them, run: {launch_line(run_id)}",
+        )
+    # Before the plan is saved: a refused launch's stamp left beside its successor
+    # would read as a reviewer that has started.
+    for entry in stale:
+        Path(entry["stamps"]).unlink(missing_ok=True)
+        plan["reopened"] = True
+    return plan
+
+
+def reopen(args: argparse.Namespace, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Take back a launch the host or harness refused. Returns what was taken."""
+    facts, entries = plan["facts"], plan["entries"]
+    name = args.rejected or args.failed[0] or args.diff_only
+    if not name:
+        return []
+    entry = entries.get(name)
+    if args.diff_only:
+        if facts.get("diff_only"):
+            return []
+        if entry and not entry.get("repo_access"):
+            again(
+                "codex's launch already gives it the diff only",
+                f"See the saved launches: {launch_line(args.run)}",
+            )
+    # The same report again, after it was dealt with.
+    elif args.failed[0] and name in facts.get("failed", {}):
+        return []
+    elif args.rejected and name in facts.get("rejected", {}):
+        if not entry or entry["how"] == "skipped" or not stamped(entry):
+            return []
+    if not entry and args.diff_only:
+        facts["diff_only"] = True
+        return []
+    if not entry or entry["how"] == "skipped":
+        again(
+            f"{name} has no launch to take back",
+            f"See the saved launches: {launch_line(args.run)}",
+        )
+    if args.diff_only:
+        ran = not unstarted(args.run, entry)
+    else:
+        ran = Path(entry["output"]).exists()
+        if entry["how"] == "cli":
+            again(
+                f"{name} runs from the command line, not through the host",
+                "Record its failure as references/recording.md says.",
+            )
+    if ran:
+        again(f"{name} has already started", "Join it, and launch no other.")
+    if args.rejected:
+        if entry["how"] != "host":
+            again(
+                f"{name} has no model for the host to refuse",
+                f"Run: {launch_line(args.run, '--failed', name)}",
+            )
+        if not args.catalog and not facts.get("no_catalog"):
+            again(
+                f"a new choice of model for {name} needs the host's current listing",
+                "Read the host's catalog again and save it to a file. Then run: "
+                + launch_line(args.run, "--rejected", name, "--catalog", "FILE"),
+            )
+        facts.setdefault("rejected", {})[name] = entry["model"]
+        if entry.get("provider_instance"):
+            facts.setdefault("instances", {})[name] = entry["provider_instance"]
+        plan["attempts"][name] = plan["attempts"].get(name, 1) + 1
+    elif args.failed[0]:
+        facts.setdefault("failed", {})[name] = args.failed[1] or "launch_failed"
+    else:
+        facts["diff_only"] = True
+    del entries[name]
+    # Under cheap-single the next candidate can take its place.
+    for other in [n for n, e in entries.items() if e.get("reason") == UNSELECTED]:
+        del entries[other]
+    return [entry]
+
+
+# Turning each reviewer into a launch or a skip.
+
+
+def skipped(name: str, reason: str, **fields: Any) -> Dict[str, Any]:
+    return {"reviewer": name, "how": "skipped", "reason": reason, **fields}
+
+
+def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> None:
+    """Give every reviewer without an entry one, or raise what has to come first."""
+    facts, entries = plan["facts"], plan["entries"]
+    todo = [r for r in state["args"]["reviewers"] if r["name"] not in entries]
+    if not todo:
+        return
+    ask_about_commands(run_id, facts, todo)
+    route = facts.get("route")
+    if not route:
+        again(
+            "`launch` was not told which route launches the reviewers",
+            "Read references/routes.md. Then run it with `--route cli`, or with the "
+            "host's route and its catalog saved to a file: "
+            + launch_line(run_id, "--route", "ROUTE", "--catalog", "FILE"),
+        )
+    for reviewer in todo:
+        name = reviewer["name"]
+        if name in facts.get("declined", []):
+            custom = reviewer["kind"] == "custom"
+            hosted_name = route != "cli" and not custom and name != "book"
+            entries[name] = skipped(
+                name,
+                f"the user {'did not approve its command' if custom else 'declined it'}",
+                **(
+                    {"route": route, "requested_model": pin_for(facts, reviewer)}
+                    if hosted_name
+                    else {}
+                ),
+            )
+    todo = [r for r in todo if r["name"] not in entries]
+    if not todo:
+        return
+    names = [r["name"] for r in todo]
+    if (
+        "book" in names
+        and "book" not in facts
+        and "book" not in facts.get("failed", {})
+    ):
+        gate = SCRIPTS / "coreview-reviewer-gate.py"
+        again(
+            "`book` needs its gate, which must run inside the sandbox",
+            f'Run this sandboxed: python3 "{gate}" pre book Then pass the line it '
+            "prints in place of LINE: " + launch_line(run_id, "--book", "LINE"),
+        )
+
+    hosted: Dict[str, Any] = {"selected": [], "skipped": []}
+    local = todo
+    if route != "cli":
+        routed = [r for r in todo if r["kind"] == "builtin" and r["name"] != "book"]
+        local = [r for r in todo if r not in routed]
+        if routed:
+            hosted = select_hosted(run_id, state, plan, routed)
+
+    built = plan.get("input") or build_input(run_id, state)
+    if "error" not in built:
+        check_conventions(run_id, state, facts, built)
+    plan["input"] = built
+    if "error" in built:
+        for name in names:
+            entries[name] = skipped(name, f"no reviewer input: {built['error']}")
+        save_launch(run_id, plan)
+        return
+
+    first_only = state["args"]["select"] == "first-available"
+    for miss in hosted["skipped"]:
+        name, detail = miss["reviewer"], miss.get("detail")
+        entries[name] = skipped(
+            name,
+            miss["status"] + (f": {detail}" if detail else ""),
+            route=route,
+            requested_model=pin_for(facts, next(r for r in todo if r["name"] == name)),
+        )
+    for choice in hosted["selected"]:
+        entries[choice["reviewer"]] = hosted_entry(run_id, state, plan, choice)
+    for reviewer in local:
+        name = reviewer["name"]
+        entries[name] = local_entry(run_id, state, plan, reviewer)
+        if first_only and entries[name]["how"] != "skipped":
+            break
+    for name in names:
+        entries.setdefault(name, skipped(name, UNSELECTED))
+    for name in names:
+        if entries[name]["how"] != "skipped" and name in plan["recorded"]:
+            entries[name]["record_with"] = "--replace"
+    save_launch(run_id, plan)
+
+
+def ask_about_commands(
+    run_id: str, facts: Dict[str, Any], todo: List[Dict[str, Any]]
+) -> None:
+    for reviewer in todo:
+        name = reviewer["name"]
+        settled = name in facts.get("approved", {}) or name in facts.get("declined", [])
+        if reviewer["kind"] != "custom" or reviewer.get("approved") or settled:
+            continue
+        raise Done(
+            "ask",
+            reason=f"the custom reviewer {name} has not been approved",
+            custom_command=reviewer["command"],
+            next="Show the user the reviewer's name and `custom_command` exactly as "
+            "they are. The reviewed repo can supply that command, so it is untrusted. "
+            f"If they approve it, run: {launch_line(run_id, '--approve', name)} If "
+            f"not, run: {launch_line(run_id, '--decline', name)}",
+        )
+
+
+def check_conventions(
+    run_id: str, state: Dict[str, Any], facts: Dict[str, Any], built: Dict[str, Any]
+) -> None:
+    found = built["conventions"]
+    if found["status"] != "misconfigured" or facts.get("without_conventions"):
+        return
+    if state["args"]["interactive"]:
+        raise Done(
+            "ask",
+            reason=str(found.get("note")),
+            next="Show the user that note: the review conventions cannot be attached. "
+            f"Once they have fixed it, run: {launch_line(run_id)} To go on without "
+            f"the conventions, run: {launch_line(run_id, '--without-conventions')}",
+        )
+
+
+def build_input(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    prepared = state["phases"]["prepare"]["answer"]
+    code, out, err = script(
+        "coreview-dispatch.py",
+        "input",
+        f"--pr={prepared['pr']}",
+        f"--repo={prepared['repo']}",
+        f"--head={prepared['head_sha']}",
+        f"--run={run_id}",
+        f"--raw={prepared['raw']}",
+        f"--root={state['checkout']}",
+        *([f"--config={state['config']['path']}"] if state["config"] else []),
+    )
+    if code != 0:
+        return {"error": last_line(err) or f"coreview-dispatch.py exited {code}"}
+    built = json.loads(out)
+    # `co-review-record-inputs.py finish` reads it for the evidence record.
+    saved = record.DEFAULT_DIR / f"{run_id}.reviewer-diff.json"
+    record.write_json(saved, {"omitted": built["omitted"]})
+    kept = ("input", "reviewer_diff", "omitted", "conventions")
+    return {key: built[key] for key in kept}
+
+
+def pin_for(facts: Dict[str, Any], reviewer: Dict[str, Any]) -> str:
+    name = reviewer["name"]
+    pinned = facts.get("pins", {}).get(name) or dispatch_script.PINS.get(name)
+    return str(reviewer.get("model") or pinned or NO_PIN)
+
+
+def select_hosted(
+    run_id: str,
+    state: Dict[str, Any],
+    plan: Dict[str, Any],
+    routed: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    facts = plan["facts"]
+    if not facts.get("catalog") and not facts.get("no_catalog"):
+        again(
+            f"route {facts['route']} needs the host's catalog",
+            "Read it as references/routes.md says and save it to a file. Then run: "
+            f"{launch_line(run_id, '--catalog', 'FILE')} For a host that has none, "
+            f"run: {launch_line(run_id, '--no-catalog')}",
+        )
+    # Only the reviewers still to settle: the others keep their launches.
+    chosen = json.dumps({**state["args"], "reviewers": routed}).encode()
+    argv = ["--args", replace_private(f"round.{run_id}.launch-args.json", chosen)]
+    argv += ["--route", facts["route"]]
+    if facts.get("catalog"):
+        argv += ["--capabilities", facts["catalog"], "--catalog", facts["catalog"]]
+    else:
+        argv.append("--no-catalog")
+    for reviewer in routed:
+        name = reviewer["name"]
+        argv += ["--pin", f"{name}={pin_for(facts, reviewer)}"]
+        for flag, fact in (
+            ("--capabilities", "listings"),
+            ("--catalog", "authorized"),
+            ("--searched", "searched"),
+            ("--provider-instance", "instances"),
+            ("--rejected", "rejected"),
+            ("--failed", "failed"),
+            ("--approve", "approved"),
+        ):
+            if name in facts.get(fact, {}):
+                argv += [flag, f"{name}={facts[fact][name]}"]
+    code, out, err = script("co-review-route.py", "select", *argv)
+    if code not in (0, 3):
+        again(
+            f"could not select reviewers: {last_line(err)}",
+            f"Correct what it names, then run: {launch_line(run_id)}",
+        )
+    selection: Dict[str, Any] = json.loads(out)
+    action = selection["next"]
+    if not action:
+        return selection
+    name = action["reviewer"]
+    if action["action"] == "search":
+        plan["search"][name] = action["model"]
+        if action.get("provider_instance"):
+            facts.setdefault("instances", {})[name] = action["provider_instance"]
+        save_launch(run_id, plan)
+        again(
+            f"the host's listing does not settle {name}'s model",
+            f"Search the host's catalog for `{action['model']}` and save the result to "
+            "a file. Then run: " + launch_line(run_id, "--searched", f"{name}=FILE"),
+        )
+    raise Done(
+        "ask",
+        reason=f"the host does not serve {name}'s model, "
+        f"{action['result']['requested_model']}",
+        eligible=action["eligible"],
+        next=f"Ask the user which model in `eligible` may stand in for {name} in this "
+        f"run, then run: {launch_line(run_id, '--approve', f'{name}=MODEL')} To go on "
+        f"without {name}, run: {launch_line(run_id, '--decline', name)}",
+    )
+
+
+def files_for(run_id: str, name: str) -> Dict[str, str]:
+    folder = record.DEFAULT_DIR.parent
+    return {
+        "output": str(folder / f"{name}.{run_id}.out"),
+        "stamps": str(folder / f"{name}.{run_id}.time"),
+    }
+
+
+def spelled(path: str) -> str:
+    """The path in double quotes, as the approval rules spell it."""
+    return f'"{dispatch_script.spell(path, "path")}"'
+
+
+def render(
+    run_id: str, plan: Dict[str, Any], name: str, route: str, model: Optional[str]
+) -> Dict[str, Any]:
+    """`coreview-dispatch.py command`, once: rendering codex saves a decision."""
+    argv = ["command", name, "--input", plan["input"]["input"], "--run", run_id]
+    argv += ["--route", route, "--json"]
+    if model:
+        argv += ["--model", model]
+    if name == "codex" and plan["facts"].get("diff_only"):
+        argv.append("--diff-only")
+    code, out, err = script("coreview-dispatch.py", *argv)
+    if code != 0:
+        return {"error": last_line(err) or f"coreview-dispatch.py exited {code}"}
+    rendered: Dict[str, Any] = json.loads(out)
+    return rendered
+
+
+def cli_entry(run_id: str, rendered: Dict[str, Any]) -> Dict[str, Any]:
+    entry = {"how": "cli", **rendered}
+    entry.pop("dispatch")
+    entry.pop("input")
+    if "coreview-codex-access.py" in entry["command"]:
+        entry["repo_access"] = True
+        entry["if_refused"] = launch_line(run_id, "--diff-only", "codex")
+    return entry
+
+
+def local_entry(
+    run_id: str, state: Dict[str, Any], plan: Dict[str, Any], reviewer: Dict[str, Any]
+) -> Dict[str, Any]:
+    name = reviewer["name"]
+    if reviewer["kind"] == "custom":
+        files = files_for(run_id, name)
+        out, stamps = spelled(files["output"]), spelled(files["stamps"])
+        # The approved command stands on lines of its own, byte for byte.
+        line = (
+            f"date +%s > {stamps}; (\n{reviewer['command']}\n) > {out} 2>&1 "
+            f"< {spelled(plan['input']['input'])}; date +%s >> {stamps}"
+        )
+        return {"reviewer": name, "how": "cli", "command": line, **files}
+    if name == "book":
+        return book_entry(run_id, state, plan)
+    if shutil.which(name) is None:
+        return skipped(name, f"{name} is not on PATH")
+    if name != "agy":  # its roster is checked when its command is rendered
+        code, out, err = script("coreview-reviewer-gate.py", "pre", name)
+        if code != 0:
+            line = last_line(out) or last_line(err)
+            return skipped(name, line.partition("reason=")[2] or line)
+    # Only copilot reads a configured model on the command line.
+    model = reviewer.get("model") if name == "copilot" else None
+    rendered = render(run_id, plan, name, "cli", model)
+    if "error" in rendered:
+        return skipped(name, rendered["error"])
+    return cli_entry(run_id, rendered)
+
+
+def child_entry(
+    run_id: str, plan: Dict[str, Any], name: str, how: str, task: str
+) -> Dict[str, Any]:
+    """A reviewer the agent launches itself, with the prompt to give it."""
+    attempt = plan["attempts"].get(name, 1)
+    files = files_for(run_id, name)
+    return {
+        "reviewer": name,
+        "how": how,
+        "attempt": attempt,
+        "stamp_first": f"date +%s > {spelled(files['stamps'])}",
+        "prompt": f"{task}\n\nPut every finding and the verdict in one final message: "
+        "only your last message is read.\n\n"
+        f"{MARKER} run={run_id} reviewer={name} attempt={attempt}",
+        **files,
+        "if_refused": launch_line(run_id, "--failed", f"{name}=STATUS"),
+    }
+
+
+def book_entry(
+    run_id: str, state: Dict[str, Any], plan: Dict[str, Any]
+) -> Dict[str, Any]:
+    facts = plan["facts"]
+    if "book" in facts.get("failed", {}):
+        return skipped("book", facts["failed"]["book"])
+    if facts["book"].startswith("GATE: skip"):
+        return skipped("book", facts["book"].partition("reason=")[2] or facts["book"])
+    pr = state["phases"]["prepare"]["answer"]
+    entry = child_entry(
+        run_id,
+        plan,
+        "book",
+        "subagent",
+        f"Review the diff at {plan['input']['reviewer_diff']}.\n"
+        f"It is PR {pr['pr']} in {pr['repo']}. Its base is {pr['base_branch']} at "
+        f"{pr['base_sha']}.\nInclude the `Rules read:` line.",
+    )
+    return {**entry, "subagent_type": "workflow-skills:co-review-book-reviewer"}
+
+
+def hosted_entry(
+    run_id: str, state: Dict[str, Any], plan: Dict[str, Any], choice: Dict[str, Any]
+) -> Dict[str, Any]:
+    name, route = choice["reviewer"], plan["facts"]["route"]
+    requested = choice["requested_model"]
+    # Codex may run from the command line, which can serve what the host does not.
+    model = requested if name == "codex" else choice["model"]
+    rendered = render(run_id, plan, name, route, model)
+    if "error" in rendered:
+        return skipped(name, rendered["error"], route=route, requested_model=requested)
+    if rendered["dispatch"] == "cli":
+        return cli_entry(run_id, rendered)
+    task = (
+        f"Review the file at {rendered['input']}, read-only. It holds a review rubric, "
+        "then a diff. Review only that file, as the rubric says."
+    )
+    if rendered.get("file_instructions"):
+        task += f"\n\n{rendered['file_instructions']}"
+    entry = child_entry(run_id, plan, name, "host", task)
+    entry.update(route=route, model=choice["model"], requested_model=requested)
+    for key in ("provider_instance", "options", "pin_equivalent"):
+        if choice.get(key):
+            entry[key] = choice[key]
+    entry["if_model_unavailable"] = launch_line(
+        run_id, "--rejected", name, "--catalog", "FILE"
+    )
+    return entry
+
+
+def record_plan(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> None:
+    """Save the plan, and each skip, before anything is launched."""
+    skips = {
+        name: entry
+        for name, entry in plan["entries"].items()
+        if entry["how"] == "skipped"
+    }
+    names = ["claude", *plan["entries"]]
+    # A configured reviewer that nobody could approve is still one that was skipped.
+    for entry in state["args"]["ignored"]:
+        name = entry["name"]
+        usable = args_script.NAME_TOKEN.fullmatch(name) and name not in names
+        if usable and name not in args_script.RETIRED:
+            names.append(name)
+            skips[name] = skipped(name, entry["reason"])
+
+    def save(*argv: str) -> None:
+        code, _, err = script("co-review-record-inputs.py", *argv)
+        if code != 0:
+            raise record.InputError(f"could not save the plan: {last_line(err)}")
+
+    save("plan", f"--run-id={run_id}", *(f"--reviewer={n}" for n in [*names, BOT]))
+    for name, entry in skips.items():
+        if plan["recorded"].get(name) == entry["reason"]:
+            continue
+        extra = ["--replace"] if name in plan["recorded"] else []
+        if entry.get("route"):
+            extra += [f"--route={entry['route']}"]
+            extra += [f"--requested-model={entry['requested_model']}"]
+        save(
+            "reviewer",
+            f"--run-id={run_id}",
+            f"--name={name}",
+            "--disposition=skipped",
+            f"--reason={entry['reason']}",
+            *extra,
+        )
+        plan["recorded"][name] = entry["reason"]
+        save_launch(run_id, plan)
+
+
+def report(state: Dict[str, Any]) -> Dict[str, Any]:
+    """The complexity score and the allow-rule check. Neither can end a round."""
+    warnings = []
+    code, out, err = script(
+        "pr-complexity.py",
+        f"--diff-file={state['phases']['prepare']['answer']['raw']}",
+        f"--root={state['checkout']}",
+        *([f"--config={state['config']['path']}"] if state["config"] else []),
+    )
+    if code != 0:
+        warnings.append(
+            f"complexity was not scored: {last_line(err) or last_line(out)}"
+        )
+    code, drift, err = script(
+        "coreview-rule-drift.py", "--plugin-root", str(SCRIPTS.parent), "--json"
+    )
+    try:
+        found = json.loads(drift)
+    except ValueError:
+        found = {}
+        warnings.append(f"the allow-rule check did not run: {last_line(err)}")
+    for entry in found.get("reviewers", []):
+        if entry["configured"] and entry["missing"]:
+            warnings.append(f"{entry['reviewer']}: an allow rule is missing")
+    shared = found.get("shared") or {}
+    if shared.get("configured") and shared["missing"]:
+        warnings.append("a shared allow rule is missing")
+    if found.get("stale"):
+        warnings.append("some allow rules are dead and can go: see /doctor")
+    return {"complexity": out.splitlines() if out else [], "warnings": warnings}
+
+
+def stamped(entry: Dict[str, Any]) -> bool:
+    path = Path(entry["stamps"])
+    return path.exists() and path.stat().st_size > 0
+
+
+def unstarted(run_id: str, entry: Dict[str, Any]) -> bool:
+    """Whether this is a launch that nothing shows has begun."""
+    if entry["how"] == "skipped" or stamped(entry) or Path(entry["output"]).exists():
+        return False
+    folder = record.state_dir(record.DEFAULT_DIR, run_id)
+    access = record.read_json(folder / "codex-access.json", {})
+    return not (entry["reviewer"] == "codex" and access.get("started"))
+
+
+def answer_launch(run_id: str, plan: Dict[str, Any]) -> NoReturn:
+    launches, skips = [], []
+    for name, entry in plan["entries"].items():
+        if entry["how"] == "skipped":
+            skips.append({"reviewer": name, "reason": entry["reason"]})
+        elif unstarted(run_id, entry):
+            launches.append(entry)
+        else:
+            # No line to run again: a second copy would review and bill twice.
+            hidden = ("command", "prompt", "stamp_first")
+            launches.append(
+                {
+                    **{k: v for k, v in entry.items() if k not in hidden},
+                    "started": True,
+                    "next": "It has started. Join it through its host or its "
+                    "background task, and do not launch it again.",
+                }
+            )
+    built = plan.get("input", {})
+    new = any("started" not in entry for entry in launches)
+    raise Done(
+        "ok",
+        run_id=run_id,
+        launches=launches,
+        skipped=skips,
+        bot=BOT,
+        **{k: built[k] for k in ("input", "omitted", "conventions") if k in built},
+        **plan["report"],
+        next=(
+            "Start every entry in `launches` that has not started, in parallel, as "
+            "step 5 of SKILL.md says. Then go to step 6, and write your own review."
+            if new
+            else "Go to step 6 of SKILL.md, and write your own review."
+        ),
+    )
+
+
 # --- command line -----------------------------------------------------------
 
 
@@ -945,6 +1836,28 @@ def reviewer_names(value: str) -> List[str]:
             f"wants `none` or names from {', '.join(args_script.BUILTINS)}; got {value!r}"
         )
     return list(dict.fromkeys(names))
+
+
+def named_value(value: str) -> Tuple[str, str]:
+    name, _, given = value.partition("=")
+    if not name or not given:
+        raise argparse.ArgumentTypeError(f"wants <reviewer>=<value>; got {value!r}")
+    return name, given
+
+
+def named(value: str) -> Tuple[str, Optional[str]]:
+    name, _, given = value.partition("=")
+    if not name:
+        raise argparse.ArgumentTypeError(f"names no reviewer: {value!r}")
+    return name, given or None
+
+
+def gate_line(value: str) -> str:
+    if not re.match(r"GATE: (pass|skip) agent=book( |$)", value):
+        raise argparse.ArgumentTypeError(
+            f"wants the `GATE:` line that the book gate printed; got {value!r}"
+        )
+    return value
 
 
 def parse(argv: List[str]) -> argparse.Namespace:
@@ -963,6 +1876,26 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--after-route", action="store_true")
     p.add_argument("--reviewers", help="`none`, or built-in names with commas")
     p.add_argument("--invoked-at", type=int, default=int(time.time()))
+    p = phases.add_parser("launch", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    p.add_argument("--route", help="`cli`, or the host's route, such as `t3`")
+    listing = p.add_mutually_exclusive_group()
+    listing.add_argument("--catalog", metavar="FILE")
+    listing.add_argument("--no-catalog", action="store_true")
+    for flag, kind in (
+        ("--searched", named_value),
+        ("--provider-instance", named_value),
+        ("--pin", named_value),
+        ("--approve", named),
+    ):
+        p.add_argument(flag, action="append", default=[], type=kind)
+    p.add_argument("--decline", action="append", default=[], metavar="REVIEWER")
+    p.add_argument("--book", type=gate_line, metavar="LINE")
+    p.add_argument("--without-conventions", action="store_true")
+    refused = p.add_mutually_exclusive_group()
+    refused.add_argument("--diff-only", choices=["codex"])
+    refused.add_argument("--rejected", metavar="REVIEWER")
+    refused.add_argument("--failed", type=named, default=(None, None))
     p = phases.add_parser("abort", allow_abbrev=False)
     p.add_argument("--run", required=True)
     p.add_argument("--reason", required=True)
@@ -1003,6 +1936,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     phase = {
         "prepare": prepare,
+        "launch": launch,
         "abort": abort,
         "next": next_step,
         "save-reply": save_reply,

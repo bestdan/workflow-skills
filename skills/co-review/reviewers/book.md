@@ -21,6 +21,9 @@ apply to it.
 
 ## Dispatch
 
+`launch` returns this prompt as an entry, once it has the gate's line. On the written
+steps, write it yourself.
+
 Dispatch it in step 5, in parallel with the CLI reviewers, once `coreview-dispatch.py input` has written `<REVIEWER-DIFF>` (its `reviewer_diff`).
 Use `subagent_type: workflow-skills:co-review-book-reviewer` and run it in the background. Its
 prompt holds only:

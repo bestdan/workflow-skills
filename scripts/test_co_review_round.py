@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -28,7 +29,7 @@ BASE = "b" * 40
 RUN = "2001-01-01T00-00-00Z-0001"
 
 GH = """#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 home = Path(os.environ["HOME"])
 world = json.loads((home / "world.json").read_text())
@@ -40,6 +41,11 @@ name = " ".join(args[:2])
 if name in world["fail"]:
     sys.exit("gh: HTTP 502")
 if name == "pr view":
+    if world["abort_during_view"]:
+        run, world["abort_during_view"] = world["abort_during_view"], None
+        (home / "world.json").write_text(json.dumps(world))
+        subprocess.run([sys.executable, os.environ["DRIVER"], "abort", "--run", run,
+                        "--reason", "owner"], check=True, stdout=subprocess.DEVNULL)
     views = world["views"]
     fields = args[args.index("--json") + 1].split(",")
     print(json.dumps({f: views[0].get(f) for f in fields}))
@@ -59,9 +65,22 @@ elif "--method" in args:
     if world["lock_state"]:
         for folder in (home / ".claude/co-review-input/record").glob("*.inputs"):
             folder.chmod(0o500)
+    if world["abort_during_post"]:
+        world["abort_during_post"] = False
+        (home / "world.json").write_text(json.dumps(world))
+        text = json.loads(body)["description"]
+        run = re.search(r"co-review (\\S+) in progress", text)[1]
+        subprocess.run([sys.executable, os.environ["DRIVER"], "abort", "--run", run,
+                        "--reason", "owner"], check=True, stdout=subprocess.DEVNULL)
+        # Only now does GitHub have the pending status.
+        world["statuses"] = [
+            {"context": "co-review", "state": "pending", "description": text}]
+        (home / "world.json").write_text(json.dumps(world))
     print(json.dumps({"url": "https://api.example/status"}))
 elif "statuses" in args[1]:
-    print(json.dumps(world["statuses"]))
+    query = dict(p.split("=") for p in args[1].partition("?")[2].split("&"))
+    size, page = int(query["per_page"]), int(query.get("page", 1))
+    print(json.dumps(world["statuses"][size * (page - 1) : size * page]))
 else:
     sys.exit(f"unexpected gh call: {args}")
 """
@@ -87,6 +106,7 @@ class RoundCase(unittest.TestCase):
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
             COREVIEW_PREFLIGHT_DIR=str(self.checks),
+            DRIVER=str(SCRIPT),
         )
         self.executable(binaries / "gh", GH)
         self.check("preflight-cwd", "CWD: ok ref=topic")
@@ -147,6 +167,8 @@ class RoundCase(unittest.TestCase):
             "statuses": [],
             "fail": [],
             "lock_state": False,
+            "abort_during_post": False,
+            "abort_during_view": None,
         }
         if path.exists():
             state = json.loads(path.read_text())
@@ -475,6 +497,23 @@ class AbortTests(RoundCase):
         self.assertEqual(self.posted()[1:], [("failure", "- no time")])
         self.assertEqual(self.saved(run)["outcome"], "aborted")
 
+    def test_an_abort_while_prepare_posts_stays_aborted_and_fails_the_status(self):
+        self.world(abort_during_post=True)
+        reply = self.prepare("stop", "7")
+        self.assertIn("owner", reply["reason"])
+        self.assertTrue(reply["status_posted"])
+        state = self.saved(reply["run_id"])
+        self.assertEqual((state["outcome"], state["pending"]), ("aborted", "resolved"))
+        self.assertEqual([state for state, _ in self.posted()], ["pending", "failure"])
+
+    def test_abort_finds_its_status_behind_a_page_of_others(self):
+        run = self.start()
+        own = {"context": "co-review", "state": "pending"}
+        own["description"] = self.posted()[0][1]
+        ci = {"context": "ci", "state": "success", "description": ""}
+        self.world(statuses=[ci] * 100 + [own])
+        self.assertTrue(self.abort(run)["status_posted"])
+
     def test_abort_leaves_a_status_that_is_not_its_own(self):
         run = self.start()
         for state, description in (
@@ -538,8 +577,380 @@ class NextTests(RoundCase):
 
     def test_next_on_an_unknown_run_and_a_bad_id(self):
         self.next(RUN, "stop")
-        for argv in (["next", "--run", "../x"], ["next"], ["launch", "--run", RUN]):
+        for argv in (["next", "--run", "../x"], ["next"], ["push", "--run", RUN]):
             self.assertEqual(self.drive(*argv).returncode, 2)
+
+
+class LaunchCase(RoundCase):
+    """`launch`, with the reviewers' own programs as stubs."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.home.parent / "bin"
+        # Only the stubs and the system's tools: a reviewer installed here would
+        # otherwise answer for a missing one.
+        self.env["PATH"] = f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+        self.env.pop("AGENT_GUIDANCE_DIR", None)
+        python = shlex.quote(sys.executable)
+        self.executable(self.bin / "python3", f'#!/bin/sh\nexec {python} "$@"\n')
+        git = shutil.which("git")
+        self.executable(self.bin / "git", f'#!/bin/sh\nexec {git} "$@"\n')
+        for name in ("codex", "copilot"):
+            self.executable(self.bin / name, "#!/bin/sh\nexit 0\n")
+
+    def start(self, reviewers, *argv):
+        lines = ["local_reviewers:"]
+        for reviewer in reviewers:
+            pairs = {"name": reviewer} if isinstance(reviewer, str) else reviewer
+            fields = [f"{key}: {json.dumps(value)}" for key, value in pairs.items()]
+            lines += ["  - " + "\n    ".join(fields)]
+        self.config.write_text("\n".join(lines) + "\n")
+        self.run_id = self.prepare("ok", "7", *argv)["run_id"]
+        pending = {"context": "co-review", "state": "pending"}
+        self.world(statuses=[{**pending, "description": self.posted()[-1][1]}])
+
+    def launch(self, result, *argv, cwd=None):
+        proc = self.drive("launch", "--run", self.run_id, *argv, cwd=cwd)
+        return self.answer(proc, result)
+
+    def launches(self, *argv):
+        reply = self.launch("ok", *argv)
+        skips = {s["reviewer"]: s["reason"] for s in reply["skipped"]}
+        return {e["reviewer"]: e for e in reply["launches"]}, skips
+
+    def recorded(self):
+        meta = self.saved(self.run_id, "meta.json")
+        rows = {r["name"]: r["disposition"] for r in meta["reviewers"]}
+        return meta["reviewer_plan"], rows
+
+    def stamp(self, entry):
+        Path(entry["stamps"]).write_text("1\n")
+
+    def file(self, name, value):
+        path = self.home / name
+        path.write_text(json.dumps(value))
+        return str(path)
+
+
+class LaunchTests(LaunchCase):
+    def test_cli_reviewers_get_a_line_until_they_start(self):
+        self.start(["codex", {"name": "copilot", "model": "m1"}, "crush"])
+        self.assertIn("--route", self.launch("again")["next"])
+        reply = self.launch("ok", "--route", "cli")
+        codex, copilot = reply["launches"]
+        self.assertIn(f"codex.{self.run_id}.out", codex["command"])
+        self.assertIn('--model "m1"', copilot["command"])
+        self.assertEqual(
+            reply["skipped"], [{"reviewer": "crush", "reason": "crush is not on PATH"}]
+        )
+        self.assertRegex(reply["complexity"][-1], "^COMPLEXITY: ")
+        self.assertIn("+1", Path(reply["input"]).read_text())
+        folder = self.home / ".claude/co-review-input/record"
+        saved = json.loads((folder / f"{self.run_id}.reviewer-diff.json").read_text())
+        self.assertEqual(saved, {"omitted": reply["omitted"]})
+        bot = "bot:copilot-pull-request-reviewer"
+        self.assertEqual(
+            self.recorded(),
+            (
+                sorted(["claude", "codex", "copilot", "crush", bot]),
+                {"crush": "skipped"},
+            ),
+        )
+
+        self.stamp(codex)
+        again = self.launch("ok")["launches"]
+        self.assertTrue(again[0]["started"])
+        self.assertNotIn("command", again[0])
+        self.assertEqual(again[1], copilot)
+        # Output with no stamp is a start too.
+        Path(copilot["output"]).write_text("x")
+        # With nothing left to start, the live PR is not checked again.
+        self.world(fail=["pr view"])
+        self.assertTrue(self.launch("ok")["launches"][1]["started"])
+        self.launch("again", "--pin", "codex=other")
+
+    def test_a_round_with_no_reviewers_still_plans_the_bot(self):
+        self.start(["codex"], "--remote")
+        self.assertEqual(self.launches(), ({}, {}))
+        plan = ["bot:copilot-pull-request-reviewer", "claude"]
+        self.assertEqual(self.recorded(), (plan, {}))
+
+    def test_cheap_single_takes_the_first_that_can_run(self):
+        (self.bin / "codex").unlink()
+        self.executable(self.bin / "agy", "#!/bin/sh\nexit 1\n")
+        argv = ("--non-interactive", "--reviewer-set", "cheap-single")
+        self.start(["codex", "agy"], *argv)
+        found, skips = self.launches("--route", "cli")
+        self.assertEqual((found, sorted(skips)), ({}, ["agy", "codex"]))
+        self.executable(self.bin / "codex", "#!/bin/sh\nexit 0\n")
+        self.start(["codex", "agy"], *argv)
+        found, skips = self.launches("--route", "cli")
+        self.assertEqual(list(found), ["codex"])
+        self.assertEqual(skips, {"agy": "another reviewer was selected"})
+
+    def test_a_custom_command_runs_only_once_it_is_approved(self):
+        custom = {"name": "mine", "command": "cat | tr a-z A-Z  # exact"}
+        self.start([custom])
+        reply = self.launch("ask", "--route", "cli")
+        self.assertEqual(reply["custom_command"], custom["command"])
+        self.assertNotIn("reviewer_plan", self.saved(self.run_id, "meta.json"))
+        entry = self.launches("--approve", "mine")[0]["mine"]
+        subprocess.run(["sh", "-c", entry["command"]], env=self.env, check=True)
+        self.assertIn("DIFF --GIT", Path(entry["output"]).read_text())
+        self.assertEqual(len(Path(entry["stamps"]).read_text().split()), 2)
+
+        self.start([custom])
+        found, skips = self.launches("--route", "cli", "--decline", "mine")
+        self.assertEqual((found, list(skips)), ({}, ["mine"]))
+
+        # Nobody can approve it unattended, so it is a recorded skip.
+        self.start([custom], "--non-interactive")
+        self.assertEqual(self.launches("--route", "cli")[0], {})
+        self.assertEqual(self.recorded()[1], {"mine": "skipped"})
+
+    def test_a_declined_reviewer_is_skipped_whatever_its_kind(self):
+        self.start(["codex", "copilot", "book"])
+        argv = ("--route", "cli", "--decline", "copilot", "--decline", "book")
+        found, skips = self.launches(*argv)
+        self.assertEqual(list(found), ["codex"])
+        self.assertEqual(sorted(skips), ["book", "copilot"])
+
+    def test_book_waits_for_its_gate_and_is_launched_with_its_marker(self):
+        self.start(["book"])
+        self.assertIn(
+            'coreview-reviewer-gate.py" pre book',
+            self.launch("again", "--route", "cli")["next"],
+        )
+        line = "GATE: pass agent=book gate=cli-probe"
+        entry = self.launches("--book", line)[0]["book"]
+        marker = f"co-review-child: run={self.run_id} reviewer=book attempt=1"
+        self.assertIn(marker, entry["prompt"].splitlines())
+        self.assertIn(f"co-review-diff.{self.run_id}.reviewer", entry["prompt"])
+        subprocess.run(["sh", "-c", entry["stamp_first"]], env=self.env, check=True)
+        self.assertTrue(self.launch("ok")["launches"][0]["started"])
+        # The stamp comes before the launch, so a refusal takes it back.
+        found, skips = self.launches("--failed", "book=denied")
+        self.assertEqual((found, skips), ({}, {"book": "denied"}))
+        self.assertFalse(Path(entry["stamps"]).exists())
+
+        self.start(["book"])
+        line = "GATE: skip agent=book gate=cli-probe reason=no Book"
+        self.assertEqual(
+            self.launches("--route", "cli", "--book", line)[1], {"book": "no Book"}
+        )
+
+    def test_a_diff_nobody_can_read_skips_every_reviewer(self):
+        self.start(["codex", "copilot"])
+        folder = self.home / ".claude" / "co-review-input"
+        (folder / f"round.{self.run_id}.diff").write_text("")
+        found, skips = self.launches("--route", "cli")
+        self.assertEqual((found, sorted(skips)), ({}, ["codex", "copilot"]))
+
+    def test_broken_conventions_are_asked_about_and_only_noted_unattended(self):
+        self.env["AGENT_GUIDANCE_DIR"] = str(self.home)
+        self.start(["copilot"])
+        self.assertIn(
+            "AGENT_GUIDANCE_DIR", self.launch("ask", "--route", "cli")["reason"]
+        )
+        self.assertIn("copilot", self.launches("--without-conventions")[0])
+        self.start(["copilot"], "--non-interactive")
+        reply = self.launch("ok", "--route", "cli")
+        self.assertEqual(reply["conventions"]["status"], "misconfigured")
+
+    def test_codex_with_the_repo_can_fall_back_to_the_diff_once(self):
+        access = self.home / ".claude" / "co-review-repo-access.json"
+        access.parent.mkdir()
+        access.write_text(json.dumps({REPO: ["codex"]}))
+        self.start(["codex", "copilot"])
+        found, _ = self.launches("--route", "cli")
+        self.assertIn("coreview-codex-access.py", found["codex"]["command"])
+        self.assertIn("--diff-only codex", found["codex"]["if_refused"])
+        after, _ = self.launches("--diff-only", "codex")
+        self.assertNotIn("coreview-codex-access.py", after["codex"]["command"])
+        self.assertEqual(after["copilot"], found["copilot"])
+        self.assertEqual(self.launches("--diff-only", "codex")[0], after)
+        self.assertEqual(
+            self.saved(self.run_id, "codex-access.json")["context"], "diff"
+        )
+
+        self.start(["codex"])
+        self.launches("--route", "cli")
+        # The access script's own mark counts when the stamp is gone.
+        folder = self.home / f".claude/co-review-input/record/{self.run_id}.inputs"
+        saved = json.loads((folder / "codex-access.json").read_text())
+        (folder / "codex-access.json").write_text(
+            json.dumps({**saved, "started": True})
+        )
+        self.assertIn("started", self.launch("again", "--diff-only", "codex")["reason"])
+        self.assertTrue(self.launch("ok")["launches"][0]["started"])
+
+
+class LaunchGuardTests(LaunchCase):
+    def test_a_pr_that_moved_ends_the_round_and_fails_its_status(self):
+        self.start(["codex"])
+        self.world(views=[{**self.view, "baseRefOid": "c" * 40}])
+        reply = self.launch("stop", "--route", "cli")
+        # The publish guard ignores the base tip, so the failure can be posted.
+        self.assertEqual(reply["reason"], "PR guard dispatch: base-moved")
+        self.assertTrue(reply["status_posted"])
+        self.assertEqual(self.posted()[-1][0], "failure")
+        self.assertEqual(self.saved(self.run_id)["outcome"], "aborted")
+        self.assertIn("base-moved", self.launch("stop")["reason"])
+        self.assertEqual(len(self.posted()), 2)
+
+    def test_what_can_be_put_right_does_not_end_the_round(self):
+        self.start(["codex"])
+        self.world(fail=["pr view"])
+        self.assertIn(
+            "could not read", self.launch("again", "--route", "cli")["reason"]
+        )
+        self.world(fail=[])
+        (self.repo / "new").write_text("x")
+        self.assertIn("dirty-checkout", self.launch("again")["reason"])
+        (self.repo / "new").unlink()
+        self.assertIn(str(self.repo), self.launch("again", cwd=self.home)["next"])
+        self.assertIn("codex", self.launches()[0])
+        self.assertEqual(len(self.posted()), 1)
+
+    def test_a_dirty_checkout_ends_an_unattended_round(self):
+        self.start(["codex"], "--non-interactive")
+        (self.repo / "new").write_text("x")
+        self.launch("stop", "--route", "cli")
+
+    def test_another_plugin_version_ends_the_round(self):
+        self.start(["codex"])
+        path = self.home / f".claude/co-review-input/record/{self.run_id}.inputs"
+        meta = json.loads((path / "meta.json").read_text())
+        old = {**meta, "co_review_version": "0.0.1"}
+        (path / "meta.json").write_text(json.dumps(old))
+        self.assertIn("0.0.1", self.launch("stop", "--route", "cli")["reason"])
+
+    def test_an_abort_during_launch_wins(self):
+        self.start(["crush"])
+        self.executable(
+            self.bin / "crush",
+            f'#!/bin/sh\npython3 "$DRIVER" abort --run {self.run_id} --reason owner\n',
+        )
+        self.assertIn("aborted", self.launch("stop", "--route", "cli")["reason"])
+        state = self.saved(self.run_id)
+        self.assertEqual(
+            (state["outcome"], state["abort_reason"]), ("aborted", "owner")
+        )
+        self.assertNotIn("launch", state["phases"])
+
+    def test_an_abort_after_launch_has_finished_wins(self):
+        self.start(["codex"])
+        self.launch("ok", "--route", "cli")
+        # The rerun only reads the live PR. The abort lands while it does.
+        self.assertIn("launch", self.saved(self.run_id)["phases"])
+        self.world(abort_during_view=self.run_id)
+        self.assertIn("aborted", self.launch("stop")["reason"])
+
+
+class HostLaunchTests(LaunchCase):
+    LEVELS = {"id": "thought_level", "values": ["low", "high"]}
+
+    def catalog(self, name="catalog.json", codex=("gpt-6.1-terra",), agy=True):
+        def provider(instance, driver, models):
+            return {
+                "providerInstanceId": instance,
+                "driverKind": driver,
+                "models": models,
+                "canRunChildTask": True,
+                "canRunCrossProviderChildTask": True,
+                "constraints": [],
+            }
+
+        hydrogen = {"id": "gemini-4-hydrogen", "options": [self.LEVELS]}
+        served = [hydrogen] if agy else [{"id": "gemini-4-neon"}]
+        providers = [
+            provider("codex", "codex", [{"id": m} for m in codex]),
+            provider("antigravity", "antigravity", served),
+        ]
+        return self.file(name, {"providers": providers})
+
+    def test_hosted_reviewers_get_a_model_and_a_prompt(self):
+        self.start(["codex", "agy", "copilot", "grok"])
+        self.assertIn("--catalog", self.launch("again", "--route", "t3")["next"])
+        found, skips = self.launches("--catalog", self.catalog())
+        self.assertEqual(
+            (found["codex"]["model"], found["agy"]["model"], found["agy"]["options"]),
+            ("gpt-6.1-terra", "gemini-4-hydrogen", {"thought_level": "high"}),
+        )
+        self.assertEqual(found["agy"]["provider_instance"], "antigravity")
+        self.assertIn("Follow all pages", found["agy"]["prompt"])
+        self.assertIn(
+            f"co-review-child: run={self.run_id} reviewer=agy attempt=1",
+            found["agy"]["prompt"].splitlines(),
+        )
+        self.assertEqual(sorted(skips), ["copilot", "grok"])
+        self.assertEqual(self.recorded()[1], {"copilot": "skipped", "grok": "skipped"})
+
+        # A refusal changes only its own reviewer's launch.
+        self.stamp(found["codex"])
+        after, skips = self.launches("--failed", "agy=provider_unavailable")
+        self.assertIn("provider_unavailable", skips["agy"])
+        self.assertTrue(after["codex"]["started"])
+        Path(found["codex"]["output"]).write_text("review")
+        self.launch("again", "--failed", "codex")
+        self.assertEqual(self.recorded()[1]["agy"], "skipped")
+
+    def test_a_rejected_model_is_replaced_only_with_approval(self):
+        self.start(["codex", "agy"])
+        found, _ = self.launches("--route", "t3", "--catalog", self.catalog())
+        self.stamp(found["codex"])
+        self.assertIn("listing", self.launch("again", "--rejected", "codex")["reason"])
+        fresh = self.catalog("fresh.json", codex=("gpt-6.2-sol",))
+        reply = self.launch("ask", "--rejected", "codex", "--catalog", fresh)
+        self.assertIn("gpt-6.2-sol", json.dumps(reply["eligible"]))
+        after, _ = self.launches("--approve", "codex=gpt-6.2-sol")
+        entry = after["codex"]
+        self.assertEqual(
+            (entry["model"], entry["requested_model"], entry["attempt"]),
+            ("gpt-6.2-sol", "gpt-6.1-terra", 2),
+        )
+        self.assertIn("attempt=2", entry["prompt"])
+        self.assertEqual(after["agy"], found["agy"])
+
+        # The replacement is refused as well: that is the one retry.
+        self.stamp(entry)
+        _, skips = self.launches("--rejected", "codex", "--catalog", fresh)
+        self.assertIn("also rejected", skips["codex"])
+
+    def test_a_partial_listing_is_searched_before_the_owner_is_asked(self):
+        self.start(["agy"])
+        partial = json.loads(Path(self.catalog(agy=False)).read_text())
+        partial["providers"][1]["omittedModels"] = 5
+        listing = self.file("partial.json", partial)
+        reply = self.launch("again", "--route", "t3", "--catalog", listing)
+        self.assertIn("`gemini-4-hydrogen`", reply["next"])
+        hit = self.catalog("hit.json")
+        entry = self.launches("--searched", f"agy={hit}")[0]["agy"]
+        self.assertEqual(entry["model"], "gemini-4-hydrogen")
+
+        # The host refuses its own ID for the pin, and no longer lists it. Only the
+        # search that authorized the launch says the two are one model.
+        self.stamp(entry)
+        fresh = self.catalog("fresh.json", agy=False)
+        reply = self.launch("ask", "--rejected", "agy", "--catalog", fresh)
+        self.assertIn("gemini-4-neon", json.dumps(reply["eligible"]))
+
+    def test_a_declined_model_goes_on_without_the_reviewer(self):
+        self.start(["codex", "agy"])
+        listing = self.catalog(codex=("gpt-6.2-sol",))
+        self.launch("ask", "--route", "t3", "--catalog", listing)
+        found, skips = self.launches("--decline", "codex")
+        self.assertEqual((list(found), list(skips)), (["agy"], ["codex"]))
+
+    def test_cheap_single_falls_through_when_the_host_refuses(self):
+        argv = ("--non-interactive", "--reviewer-set", "cheap-single")
+        self.start(["codex", "agy"], *argv)
+        found, skips = self.launches("--route", "t3", "--catalog", self.catalog())
+        self.assertEqual((list(found), list(skips)), (["codex"], ["agy"]))
+        found, skips = self.launches("--failed", "codex=provider_unavailable")
+        self.assertEqual((list(found), list(skips)), (["agy"], ["codex"]))
+        # Its earlier skip is on record, so its result has to replace that.
+        self.assertEqual(found["agy"]["record_with"], "--replace")
 
 
 class SaveReplyTests(RoundCase):

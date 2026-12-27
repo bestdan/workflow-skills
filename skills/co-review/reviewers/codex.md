@@ -2,7 +2,7 @@
 
 `codex` is a built-in default reviewer. Unlike `agy`/`copilot` it is **stateless and sandboxed**: `codex exec --sandbox read-only` runs the model with no cross-session memory and no write access for the commands the model runs. So it needs **no pre-flight auth probe** and **no empty-input guard** — it's the simplest reviewer to drive. It is dispatched from a fixed, empty `<NEUTRAL>` directory, never from the reviewed repo: see [Why a neutral cwd](#why-a-neutral-cwd). Its voice is OpenAI, distinct from Claude (the main agent), Gemini (`agy`), and xAI (`grok`).
 
-Its dispatch line is rendered by `scripts/coreview-dispatch.py command codex` ([`../SKILL.md`](../SKILL.md), **Reviewer input and commands**); this file says why that line has the shape it has.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command codex` ([written steps](../references/written-steps.md#step-5-start-the-reviewers), **Reviewer input and commands**); this file says why that line has the shape it has.
 
 If `codex` errors or isn't runnable, note it and skip — a missing reviewer is never fatal.
 
