@@ -73,8 +73,8 @@ After calling again, dispatch only what was not already dispatched.
 A Codex lead follows the [written steps](written-steps.md) unless the user asks for a round
 on the driver. This section is for that round. The lead passes `--route codex`, with a
 snapshot of what `list_agent_models` returned as `--catalog`, or `--no-catalog`. `launch`
-and `collect` then give each child a `task_name`, `fork_turns` and `prompt`. Pass them to `spawn_agent`
-unchanged: the driver takes the reply only from a child with that name, and one whose
+and `collect` then give each child a `task_name`, `fork_turns` and `prompt`, and a `model`
+when one was chosen. Pass them to `spawn_agent` unchanged, with `prompt` as the message: the driver takes the reply only from a child with that name, and one whose
 final message starts with the marker line in its prompt. The child's ID is the path that
 `spawn_agent` returns. When `collect` or `record` refuses a child, its answer says what to
 do, and holds the next launch as `relaunch` when there is one.
@@ -150,8 +150,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run
 - `again` saved nothing. Do what `next` says.
 - If a permission check refuses the command, report that. Never copy the reply another way:
   record the reviewer as failed with that reason.
-- **A Codex sub-agent** started on the written steps has no name that this command knows:
-  save its completed text to that file yourself.
+- **A Codex sub-agent** started on the written steps does not have the task name this
+  command expects, so it is refused: save its completed text to that file yourself.
 
 ## Recording the outcome
 

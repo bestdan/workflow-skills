@@ -1773,7 +1773,9 @@ def launch_next(
     if reviewer:
         state["launch"]["entries"][reviewer] = spec
         state["launch"]["attempts"][reviewer] = spec["attempt"]
-        Path(spec["stamps"]).unlink(missing_ok=True)
+        # Either file would say that this attempt has started.
+        for key in ("stamps", "output"):
+            Path(spec[key]).unlink(missing_ok=True)
     else:
         state["phases"]["collect"]["answer"]["reconciler"] = spec
     return spec
@@ -3143,6 +3145,9 @@ def settle_launched(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) ->
                 # That answer was about the child this one replaces.
                 del facts["outcomes"][name]
                 facts["models"].pop(name, None)
+                save_collect(run_id, kept)
+            elif outcome.pop("stopped", None):
+                # It was said of this turn, and the child may be asked for another.
                 save_collect(run_id, kept)
             continue
         if row["disposition"] == "ran" and said[1]:

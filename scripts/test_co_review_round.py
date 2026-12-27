@@ -1369,6 +1369,25 @@ class CollectTests(CollectCase):
         )
         self.assertEqual([spec["attempt"] for spec in reply["relaunch"]], [2])
 
+    def test_stopped_is_said_of_one_turn_only(self):
+        entry = self.begin_native()
+        first = self.turn("REVIEW_COMPLETE: PASS")
+        child = self.native(entry["task_name"], first)
+        self.collect("again", "--finished", f"codex={child}", "--stopped", "codex")
+        self.native(entry["task_name"], first, self.turn(number=2, end=None))
+        reply = self.collect("again")
+        self.assertNotIn("relaunch", reply)
+        self.assertIn("wait_agent", reply["outstanding"]["codex"])
+
+    def test_a_takeover_forgets_a_saved_reply(self):
+        entry = self.begin_native()
+        Path(entry["output"]).write_text("REVIEW_COMPLETE: PASS\n")
+        self.codex("another-lead")
+        spec = self.launches()[0]["codex"]
+        self.assertEqual(spec["attempt"], 2)
+        self.assertIn("attempt=2", spec["prompt"])
+        self.assertNotIn("started", spec)
+
     def test_a_shortened_path_costs_no_attempt(self):
         entry = self.begin_native()
         child = self.native(

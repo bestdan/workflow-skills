@@ -1,6 +1,6 @@
 # Written steps: a round led by Codex
 
-A Codex lead still runs the round by hand, in every mode. `co-review-round.py` can read a
+A Codex lead still runs the round by hand, in every mode, unless the user asks for a round on the [driver](routes.md#codexs-own-sub-agents). `co-review-round.py` can read a
 Codex sub-agent's reply only when the driver itself gave out that child's launch. Read this file only when Codex leads the session, except that a claude.ai zip session takes items 1 to 3 of [Record the grades](#record-the-grades), as its note says.
 It needs no particular host: the lead can start the reviewers from the command line
 and the reconciler as its own sub-agent.
