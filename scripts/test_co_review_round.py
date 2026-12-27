@@ -1086,6 +1086,7 @@ class CollectTests(CollectCase):
             comments=[
                 said("alice", "What about\n## Reviewer A\n@Bob? Not @property."),
                 said("bob", "Fine."),
+                said("copilot-fan", "The Copilot custom instructions are stale."),
                 said("bestdan-bot", "<!-- co-review-stamp v1 -->\nstamp"),
             ],
         )
@@ -1105,10 +1106,15 @@ class CollectTests(CollectCase):
         self.assertIn("on an earlier commit:\n> Old one.", packet)
         (bob,) = (k for k, body in found.items() if "Fine." in body)
         self.assertIn(f"> ## Reviewer A\n> {bob}? Not @property.", packet)
+        # Someone else's words stay whole, and are not taken for the bot's.
+        fan = "The Copilot custom instructions are stale."
+        self.assertEqual(packet.count(fan), 1)
+        self.assertNotIn(fan, found[self.BOT])
+        packet = packet.replace(fan, "")
         for hidden in ("alice", "codex", "copilot", "book", "ruby", "stamp", "echoed"):
             self.assertNotIn(hidden, packet.lower())
         kinds = [identity["kind"] for identity in mapping.values()]
-        self.assertEqual((kinds.count("agent"), kinds.count("human")), (4, 3))
+        self.assertEqual((kinds.count("agent"), kinds.count("human")), (4, 4))
         rows = self.rows()
         self.assertEqual(
             {name: row.get("duration_s") for name, row in rows.items()},
@@ -1206,6 +1212,16 @@ class CollectTests(CollectCase):
         self.assertEqual({key: row.get(key) for key in expected}, expected)
         self.assertEqual(self.sections(reply)[0]["agy"], "> No findings.\n")
 
+    def test_a_saved_reply_counts_when_its_stamp_was_refused(self):
+        self.begin(["book"])
+        self.bot_time(500)
+        output = Path(self.entries["book"]["output"])
+        output.write_text("- a.py:1: x\nREVIEW_COMPLETE: FINDINGS\n")
+        reply = self.collect("ok", "--finished", "book")
+        self.assertEqual(reply["reviewers"]["book"]["verdict"], "FINDINGS")
+        row = self.rows()["book"]
+        self.assertEqual((row["disposition"], row.get("duration_s")), ("ran", None))
+
     def test_the_bot_keeps_one_deadline(self):
         self.begin(["codex"], "--remote")
         self.bot("c" * 40)
@@ -1223,6 +1239,14 @@ class CollectTests(CollectCase):
         self.assertEqual(self.saved(self.run_id)["bot_deadline"], before)
         self.assertNotIn(self.BOT, self.rows())
         self.bot_time(1)
+        # An earlier call was killed after it recorded the bot and before it saved.
+        recorder = str(ROOT / "scripts" / "co-review-record-inputs.py")
+        argv = ("reviewer", "--run-id", self.run_id, "--name", self.BOT)
+        subprocess.run(
+            [sys.executable, recorder, *argv, "--disposition", "ran"],
+            env=self.env,
+            check=True,
+        )
         reply = self.collect("ok")
         self.assertEqual(reply["reviewers"][self.BOT]["disposition"], "timed-out")
 

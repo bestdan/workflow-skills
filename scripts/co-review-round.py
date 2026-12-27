@@ -1969,6 +1969,8 @@ BOT_GRACE = 30
 WAIT_SLICE = 480
 # The bot's reviews of other commits: a source of their own, which nobody counts.
 BOT_EARLIER = f"{BOT} on an earlier commit"
+# The one bot has two logins: this one in reviews, the other in inline comments.
+BOT_LOGINS = ("copilot-pull-request-reviewer", "copilot")
 # What a GitHub comment can hold that names its author, or only draws a picture.
 DECORATION = re.compile(
     r"<!--.*?-->|<picture\b.*?</picture>|<img\b[^>]*>", re.DOTALL | re.IGNORECASE
@@ -2284,7 +2286,8 @@ def settle_bot(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) -> None
         3: {"disposition": "skipped", "reason": "never requested on this PR"},
     }[code]
     argv = [f"--{key}={value}" for key, value in row.items()]
-    recorder("reviewer", f"--run-id={run_id}", f"--name={BOT}", *argv)
+    # Replaced, because a call killed before the save below looks at GitHub again.
+    recorder("reviewer", f"--run-id={run_id}", f"--name={BOT}", "--replace", *argv)
     kept["bot"] = row
     save_collect(run_id, kept)
 
@@ -2325,15 +2328,17 @@ def github_sources(
         # Our own record on the PR is not a review.
         if body.lstrip().startswith(stamp_script.MARKER_PREFIX):
             return
+        login = str((row.get("user") or {}).get("login") or "ghost").lower()
+        login = login.replace("[bot]", "")
+        key = "@" + login
+        current = commit == pr["head_sha"]
         lines = DECORATION.sub("", body).splitlines()
-        body = "\n".join(x for x in lines if not BOILERPLATE.match(x)).strip()
+        if login in BOT_LOGINS:
+            key = BOT if counted and current else BOT_EARLIER
+            lines = [line for line in lines if not BOILERPLATE.match(line)]
+        body = "\n".join(lines).strip()
         if not body:
             return
-        login = str((row.get("user") or {}).get("login") or "ghost").lower()
-        key = "@" + login.replace("[bot]", "")
-        current = commit == pr["head_sha"]
-        if "copilot" in login:  # one bot, under two logins
-            key = BOT if counted and current else BOT_EARLIER
         if commit and not current:
             title += ", on an earlier commit"
         sources.setdefault(key, []).append(f"{title}:\n{body}")
