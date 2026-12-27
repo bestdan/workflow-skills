@@ -15,8 +15,9 @@ external CLI; everything else is driven the same way through a shell contract.
 Important distinction for Claude Code sessions: the `Agent` tool only reaches
 registered Claude subagents. Do not treat that as the availability boundary for
 this workflow. `codex`, `agy`, and custom coders are valid delegates
-when their CLIs are installed; dispatch them with `Bash` using the CLI contract
-instead of trying to spawn them through `Agent`.
+when their CLIs are installed. Inside T3 Code, dispatch `codex` and `agy` as T3
+child threads ([`backends/t3.md`](backends/t3.md)); elsewhere, dispatch them with
+`Bash` using the CLI contract. Never try to spawn them through `Agent`.
 
 ## Coder spec
 
@@ -25,8 +26,9 @@ A coder is named as `<backend>[:<model>]`:
 - `opus` — native Claude subagent (default model `claude-opus-5-6`). The
   special case: dispatched with the Agent tool, no external process. Mechanics:
   [`backends/opus.md`](backends/opus.md).
-- `codex`, `agy` — known external coder CLIs, driven through the
-  shared shell contract. Mechanics: [`backends/cli-coders.md`](backends/cli-coders.md).
+- `codex`, `agy` — known external coders, run as T3 child threads inside T3 Code
+  ([`backends/t3.md`](backends/t3.md)) and through the shared shell contract
+  elsewhere ([`backends/cli-coders.md`](backends/cli-coders.md)).
 - any other name — must come from config with an explicit `command:`
   (untrusted; see Safety).
 
@@ -181,16 +183,16 @@ not content failures.
    tree, or a coder in the tree the orchestrator is watching, is how work gets
    clobbered. Per-backend dispatch mechanics are in the backend reference
    files; the orchestrator only ever sees the packet's resulting diff. Expect a
-   mixed notification model in one wave: CLI coders return via background
-   `Bash`, opus via the Agent tool — two different latency/notification
-   signals, not a bug.
+   mixed notification model in one wave: T3 children wake the session when
+   they finish, CLI coders return via background `Bash`, and opus via the Agent
+   tool.
 
    The packet spec is the delegated coder's initial prompt. It must explicitly
    say that the recipient is a delegated implementation agent, name its
    workspace root, require edits only under that root, and ask for a short final
    report with files changed and verification status. CLI coders receive that
-   prompt through `Bash` (usually stdin or `--prompt-file`), while `opus`
-   receives the same content as the Agent prompt. The orchestrator remains the
+   prompt through `Bash` (usually stdin or `--prompt-file`), a T3 child as its
+   `task`, and `opus` as the Agent prompt. The orchestrator remains the
    only actor that decides whether the diff is acceptable.
 
 5. **Verify each packet as it lands.** First, **check containment**: run
