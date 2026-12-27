@@ -1,8 +1,8 @@
 # Written steps: starting a round without the driver
 
-`SKILL.md` step 2 runs `co-review-round.py prepare`, which starts default PR
-and `--local` rounds. This file holds the same stretch as written steps, for the rounds it
-does not cover yet. Read it only for one of these.
+`SKILL.md` step 2 runs `co-review-round.py prepare`, which starts PR and `--local`
+rounds. This file holds the same stretch as written steps, for the rounds it does
+not cover yet. Read it only for one of these.
 
 **`${CLAUDE_PLUGIN_ROOT}` is not filled in here.** Type the plugin path that
 `SKILL.md` step 1 shows, or a copied command runs `/scripts/…`.
@@ -10,7 +10,12 @@ does not cover yet. Read it only for one of these.
 ## Default review led by Codex
 
 Take steps 1 to 3 below, [the bot wait](#the-bot-wait-and-the-prs-comments), then
-[steps 4 and 5](#step-4-resolve-the-reviewers).
+[steps 4 and 5](#step-4-resolve-the-reviewers). Two kinds of round change step 3:
+
+- `--github-actions` follows [its own rules](pr-guards.md#github-actions).
+- For a chat-only review, run the guard's `prepare` with `--mode read-only`, then
+  follow [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff).
+  Start the run record, and post no pending status.
 
 ## Local review led by Codex
 
@@ -29,30 +34,6 @@ Take steps 1 to 3 below, with `--mode post` in the pre-flights and the guard.
 Never post a pending status. Then take
 [the bot wait](#the-bot-wait-and-the-prs-comments) and
 [steps 4 and 5](#step-4-resolve-the-reviewers).
-
-## GitHub Actions review
-
-Take steps 1 to 3 below under the
-[GitHub Actions rules](pr-guards.md#github-actions), which replace the
-pre-flights and the PR diff with a pinned capture. Then take
-[the bot wait](#the-bot-wait-and-the-prs-comments) and
-[steps 4 and 5](#step-4-resolve-the-reviewers).
-
-## Chat-only review
-
-For a PR this session cannot edit, when the user is there to read the answer.
-`prepare` hands over here with `run_id`, `invoked_at`, `metadata` and the pinned
-IDs, after its PR guard passed. Use those in place of steps 1 and 2. When the
-user chose this path without `prepare`, take steps 1 and 2 first.
-
-1. Run the PR guard's `prepare` with `--mode read-only`.
-2. Follow [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff),
-   from its pinned capture on. The guard's `dispatch` must pass after the capture.
-3. Start the run record with [`init`](recording.md#save-the-run-decisions), using
-   the handed-over `run_id`, or one from `mint` when `prepare` did not run. Post
-   no pending status.
-4. Take [the bot wait](#the-bot-wait-and-the-prs-comments), then
-   [steps 4 and 5](#step-4-resolve-the-reviewers).
 
 ## The steps
 
