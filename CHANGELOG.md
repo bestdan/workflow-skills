@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.341.0] - 2026-12-27
+
+### Features
+
+- run --post rounds on the driver [#2213] (#2245) (581b0aeb)
+
 ## [2.340.0] - 2026-12-27
 
 ### Features
