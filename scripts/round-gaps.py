@@ -35,6 +35,21 @@ def gaps(starts: List[int]) -> List[int]:
     return [later - earlier for earlier, later in zip(starts, starts[1:])]
 
 
+def longest_index(values: List[int]) -> int:
+    """Return the 1-based position of the first longest gap, or 0 for no gaps.
+
+    >>> longest_index([7])
+    1
+    >>> longest_index([5, 2, 5])
+    1
+    >>> longest_index([])
+    0
+    """
+    if not values:
+        return 0
+    return values.index(max(values)) + 1
+
+
 def main() -> int:
     starts = read_starts(sys.stdin.readlines())
     found = gaps(sorted(starts))
