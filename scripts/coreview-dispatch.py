@@ -349,7 +349,26 @@ def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str], Optional[str]
     return p.stdout, [], None
 
 
+def placeholder(top: str, name: str) -> bool:
+    """Whether an untracked entry is one a sandboxed command leaves in the checkout
+    while it runs: hidden, and empty or a device, or gone again by now. An empty
+    file of the user's own passes for one, and holds nothing to review."""
+    if not any(part.startswith(".") for part in name.split("/")):
+        return False
+    try:
+        found = os.lstat(os.path.join(top, name))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    empty = stat.S_ISREG(found.st_mode) and found.st_size == 0
+    return empty or stat.S_ISCHR(found.st_mode)
+
+
 def untracked_files(top: str) -> List[str]:
+    """The checkout's untracked files, without the sandbox's placeholders."""
+    return [name for name in untracked_entries(top) if not placeholder(top, name)]
+
+
+def untracked_entries(top: str) -> List[str]:
     ls = run_cmd(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=top)
     if ls.returncode != 0:
         raise OSError(f"git ls-files: {ls.stderr.decode(errors='replace').strip()}")

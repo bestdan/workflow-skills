@@ -54,7 +54,7 @@ The main agent writes the review _and_ applies fixes, but does **not** judge whe
 
 ### Flags
 
-- `--local` — review local changes instead of a PR. Diff comes from `git diff <base>`: your working tree (committed **and** uncommitted changes) compared against `<base>`, **plus** any untracked files (`git ls-files --others --exclude-standard`), which `git diff` does not show — read those so brand-new files aren't silently skipped. Caveat: `git diff <base>` compares against `<base>`'s current tip, so if `<base>` has advanced since you branched it will also surface those upstream commits as reversed changes — diff against the merge-base instead (compute it in a separate call, never with `$(...)`).
+- `--local` — review local changes instead of a PR. The diff is your working tree (committed **and** uncommitted changes) compared against its merge base with `<base>`, **plus** any untracked files. `prepare` saves it all as `raw`. Leave the tree alone until `collect` ends. The round has no PR, bot, stamp or status.
 - `--base <branch>` — base to diff against in `--local` mode, and the base the conflict pre-flight tests the merge against. Defaults to `main`. In the PR modes the base comes from the PR (`baseRefName`), not from this flag.
 - `--remote` — skip local agents for this run: the main agent reviews and folds in GitHub comments as usual, but codex is not probed, asked about, or dispatched, and the config is left untouched. Useful for a quick "just the normal PR review" without spinning up extra agents.
 - `--post` — review someone else's PR and post the vetted findings **back to the PR** instead of editing local files. The review and reconciliation are identical to the default flow, but the auto-fix step is replaced: nothing in the working tree is ever changed, and high/medium findings (after you vet them) are submitted as a single GitHub PR review with inline comments. Composes with `--remote` (post a Claude-only review) and with local reviewers (post a reconciled multi-agent review).
@@ -190,7 +190,7 @@ label is the only signal of how hard each finding is meant to land.
 
 ## Steps
 
-1. **Choose the path.** PR rounds go to step 2. For `--local`, `--post`, or when Codex leads the session, follow [the written steps](references/written-steps.md) in place of steps 2 and 3 and come back where they say. The plugin path is `${CLAUDE_PLUGIN_ROOT}`: type it wherever a reference or playbook shows the variable, which is filled in only in this file.
+1. **Choose the path.** PR rounds and `--local` ones go to step 2. For `--post`, or when Codex leads the session, follow [the written steps](references/written-steps.md) in place of steps 2 and 3 and come back where they say. The plugin path is `${CLAUDE_PLUGIN_ROOT}`: type it wherever a reference or playbook shows the variable, which is filled in only in this file.
 
 2. **Prepare the round.** Run this from the session's checkout, unsandboxed:
 
@@ -198,9 +198,9 @@ label is the only signal of how hard each finding is meant to land.
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" prepare --coordinator-model <this session's model> -- <each invocation argument, quoted>
    ```
 
-   Add `--no-handoff` before `--` when the harness cannot move a session to another worktree. The last line is JSON. Do what `next` says, and act on `result`: `ask` is a question for the user, `again` is a step to take before running the command it gives, and `stop` ends the run with `reason`. Never update, rebase or switch a branch unless the user agreed. On `ok` with `handed_to`, continue from that section of the written steps. Otherwise the round has started, with a run record. `mode` says which kind it is, and all but `read-only` have a pending status. Tell the caller `run_id` and `head_sha`, and put `warnings`, `ignored` and a `status` other than pending in the run summary.
+   Add `--no-handoff` before `--` when the harness cannot move a session to another worktree. The last line is JSON. Do what `next` says, and act on `result`: `ask` is a question for the user, `again` is a step to take before running the command it gives, and `stop` ends the run with `reason`. Never update, rebase or switch a branch unless the user agreed. On `ok` with `handed_to`, continue from that section of the written steps. Otherwise the round has started, with a run record. `mode` says which kind it is, and all but `local` and `read-only` have a pending status. Tell the caller `run_id` and `head_sha`, and put `warnings`, `ignored` and a `status` other than pending in the run summary.
 
-3. **Gather inputs.** Later steps and the references use the values `prepare` printed: `metadata` is step 3's saved PR JSON, `raw` its saved diff, `arguments` the `<args>` file, `config` the `<config>` path, `checkout` the `<checkout>`, and `head_sha`, `base_sha`, `head_branch` and `base_branch` the pinned `headRefOid`, `baseRefOid`, `headRefName` and `baseRefName`. **If a round `prepare` started must stop before its final status, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" abort --run <run_id> --reason "<why>"` as a command of its own**, which also resolves the pending status. After a lost session, `next --run <run_id>`, or `next --pr <n>`, says where it stands. The written steps use [status.md](references/status.md), and [wait for the bot and read the PR's comments](references/written-steps.md#the-bot-wait-and-the-prs-comments) here. Otherwise do neither now: `collect` does both, beside the reviews.
+3. **Gather inputs.** Later steps and the references use the values `prepare` printed: `metadata` is the PR JSON (PR rounds only), `raw` the saved diff, `arguments` the `<args>` file, `config` the `<config>` path, `checkout` the `<checkout>`, and `head_sha`, `base_sha`, `head_branch` and `base_branch` the pinned `headRefOid`, `baseRefOid`, `headRefName` and `baseRefName`. **If a round `prepare` started must stop before its final status, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" abort --run <run_id> --reason "<why>"` as a command of its own**, which also resolves the pending status. After a lost session, `next --run <run_id>`, or `next --pr <n>`, says where it stands. The written steps use [status.md](references/status.md), and [wait for the bot and read the PR's comments](references/written-steps.md#the-bot-wait-and-the-prs-comments) here. Otherwise do neither now: `collect` does both, beside the reviews.
 
 4. **Launch the local reviewers.** Run this unsandboxed, even with no reviewers. Rounds on the [written steps](references/written-steps.md#step-5-start-the-reviewers) take steps 4 and 5 there instead.
 
@@ -302,9 +302,9 @@ label is the only signal of how hard each finding is meant to land.
 12. **Commit and push the changes.** Once the fixes are applied and verified:
     - These commands are for a round `prepare` started. Run them unsandboxed, with no sandboxed command beside them, and do what `next` says. Other rounds [fix and finish by hand](references/written-steps.md#fix-and-finish).
     - After all approved fixes and before staging, run the driver's `fix-check --run <run_id> --with-edits`. Check its `changes` against the fix list. Apply or drop missing fixes and run it again. Withhold applied claims lacking evidence. Quote the evidence with the commit SHA in the summary.
-    - Stage only the files you changed for the fixes, and no work that was already there.
+    - Stage only the files you changed for the fixes, and no work that was already there. Under `--local`, `fix-check` names the files to commit and those whose fixes stay uncommitted.
     - Make one commit, with a concise message summarizing the items addressed (e.g., `Apply co-review fixes`). Then run the driver's `push --run <run_id>`, and the push command it prints, exactly as printed, under its normal approval.
-    - If there are no committable changes (nothing was auto-fixed and the user approved nothing), skip the commit and push — but still print the **Next round** section below, with the fix commit recorded as `none — nothing was applied`.
+    - If there is nothing to commit, skip the commit and push, but still print the **Next round** section below, with the fix commit as `none — nothing was applied`, or `none — fixes left uncommitted` when `leave` holds them all.
     - Then summarize what changed, confirm the commit/push, and **fill the template's Next round section: recommend whether another round is warranted, and say why.** The fix commit is unreviewed code by construction — the reconciler is dispatched before the fixes exist and never grades a fix it wrote, so nothing in this round has looked at this round's output. The recommendation is a judgment, not a score — weigh these signals, roughly strongest first, and name the ones that decided it:
       - **A fix changed an interface or a contract** — a new or changed flag, a changed output format, a failure mode moved from skip to blocker. These carry their own new defects; a one-line doc correction does not.
       - **The reconciler authored the `recommended_fix` rather than a reviewer.** Step 8 caps those at medium because a fix you authored yourself has been checked by no one; applying one is a strong argument for another look.
@@ -320,7 +320,7 @@ label is the only signal of how hard each finding is meant to land.
       python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" close --run <run_id> --decisions <file>
       ```
 
-      Do what `next` says: it checks that the fix landed, publishes the evidence, carries the pass and names any shadow landing. Report `written` and `failed` on the reviewer line, and the carry beside the fix commit.
+      Under `--local` the first two keys are enough. Do what `next` says: for a PR it checks that the fix landed, publishes the evidence, carries the pass and names any shadow landing. Report `written` and `failed` on the reviewer line, and the carry beside the fix commit.
 
 **`--post` disposition (someone else's PR):**
 

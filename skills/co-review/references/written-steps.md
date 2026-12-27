@@ -1,8 +1,8 @@
 # Written steps: starting a round without the driver
 
-`SKILL.md` step 2 runs `co-review-round.py prepare`, which starts PR rounds. This
-file holds the same stretch as written steps, for the rounds it does not cover
-yet. Read it only for one of these.
+`SKILL.md` step 2 runs `co-review-round.py prepare`, which starts PR and `--local`
+rounds. This file holds the same stretch as written steps, for the rounds it does
+not cover yet. Read it only for one of these.
 
 **`${CLAUDE_PLUGIN_ROOT}` is not filled in here.** Type the plugin path that
 `SKILL.md` step 1 shows, or a copied command runs `/scripts/…`.
@@ -17,12 +17,12 @@ Take steps 1 to 3 below, [the bot wait](#the-bot-wait-and-the-prs-comments), the
   follow [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff).
   Start the run record, and post no pending status.
 
-## Local review
+## Local review led by Codex
 
 Take step 1. In place of steps 2 and 3, run the
 [pre-flights](#the-pre-flights) with `--mode local`, then read the change:
 
-**Local mode** (`--local`): `git diff <base>` (default `base = main`) for tracked changes, **plus** untracked files via `git ls-files --others --exclude-standard` so new files aren't missed (mind the merge-base caveat in the Flags section if `<base>` has advanced). No `gh` calls. There are no GitHub comments to reconcile.
+**Local mode** (`--local`): run `git merge-base <base> HEAD` (default `base = main`) as a call of its own, never with `$(...)`. Then run `git diff <the SHA it printed>` for tracked changes, **plus** `git ls-files --others --exclude-standard` for untracked files, so new files aren't missed. No `gh` calls. There are no GitHub comments to reconcile.
 
 Settle [the reviewers](#step-4-resolve-the-reviewers), take step 5 below, and
 continue in `SKILL.md` from step 6. Start the run record with its `--local` form

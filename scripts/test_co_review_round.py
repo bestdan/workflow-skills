@@ -330,7 +330,7 @@ class PrepareTests(RoundCase):
 
     def test_other_modes_go_to_their_written_section(self):
         written = (ROOT / "skills/co-review/references/written-steps.md").read_text()
-        for flag in ("--local", "--post"):
+        for flag in ("--post",):
             with self.subTest(flag=flag):
                 section = self.prepare("ok", flag)["handed_to"]
                 self.assertIn(f"\n## {section}\n", written)
@@ -2007,6 +2007,267 @@ class LandedTests(CloseCase):
         reply = self.phase("close", "ok", *self.decide("deferred"))
         self.assertIn("has merged", reply["next"])
         self.assertEqual((len(self.stamps()), self.outcome()), (1, "completed"))
+
+
+class LocalCase(CloseCase):
+    """A round on the working tree: one change of each kind, on a branch of `main`."""
+
+    def setUp(self):
+        RecordCase.setUp(self)
+        self.git("branch", "main")
+        (self.repo / "old.py").write_text("a = 1\n")
+        self.git("add", "old.py")
+        self.git("commit", "-q", "-m", "committed")
+        self.head = self.git("rev-parse", "HEAD")
+        (self.repo / "old.py").write_text("a = 2\n")
+        (self.repo / "new.py").write_text("b = 1\n")
+        self.decided_file = self.home / "decisions.json"
+        # A local round reads nothing about a PR.
+        self.world(fail=["pr view", "pr diff", "pr list"])
+
+    def begin(self, reviewers=("codex",), *argv):
+        listed = "".join(f"\n  - {name}" for name in reviewers) or " []"
+        self.config.write_text(f"local_reviewers:{listed}\n")
+        self.prepared = self.prepare("ok", "--local", *argv)
+        self.run_id = self.prepared["run_id"]
+
+    def collected(self):
+        self.begin()
+        self.entries, _ = self.launches("--route", "cli")
+        self.ran("codex", "- old.py:1: x\nREVIEW_COMPLETE: FINDINGS")
+        reply = self.collect("ok", "--finished", "codex")
+        self.transcript(reply["reconciler"]["prompt"], self.verdicts("high", "wrong"))
+        return reply
+
+    def graded(self):
+        self.collected()
+        return self.record("ok")
+
+    def simple(self, high="fixed"):
+        """Only what a local round needs: the findings and the recommendation."""
+        self.decide(high)
+        decided = json.loads(self.decided_file.read_text())
+        kept = {key: decided[key] for key in ("findings", "recommendation")}
+        self.decided_file.write_text(json.dumps(kept))
+        return ("--decisions", str(self.decided_file))
+
+    def gh_calls(self):
+        log = self.home / "gh.log"
+        if not log.exists():
+            return []
+        return [" ".join(json.loads(x)[0][:2]) for x in log.read_text().splitlines()]
+
+
+class LocalTests(LocalCase):
+    def test_a_local_round_reviews_the_tree_and_publishes_nothing(self):
+        reply = self.graded()
+        raw = Path(self.prepared["raw"]).read_text()
+        self.assertIn("+a = 2", raw)
+        self.assertIn("+b = 1", raw)
+        self.assertNotIn("a = 1", raw)
+        self.assertEqual(self.prepared["reviewed"], ["old.py", "new.py"])
+        meta = self.saved(self.run_id, "meta.json")
+        self.assertEqual((meta["pr"], meta["diff_lines"]), (None, 2))
+        self.assertEqual(meta["reviewer_plan"], ["claude", "codex"])
+        self.assertEqual(list(reply["written"]), ["ledger"])
+        run, *findings = self.ledger_rows()
+        self.assertEqual((run["run_id"], len(findings)), (self.run_id, 2))
+        (self.repo / "new.py").write_text("b = 2\n")
+        reply = self.phase("fix-check", "ok", *self.simple())
+        self.assertTrue(reply["edit"])
+        reply = self.phase("close", "ok", *self.simple())
+        self.assertEqual(reply["recommendation"], "no further round")
+        self.assertEqual(self.outcome(), "completed")
+        self.assertEqual(self.phase("close", "ok", *self.simple()), reply)
+        # The guard asks which branch is the default. Nothing else reaches GitHub.
+        self.assertEqual(set(self.gh_calls()), {"repo view"})
+
+    def test_the_reviewers_and_the_reconciler_are_told_what_they_read(self):
+        reply = self.collected()
+        self.assertNotIn("pr", reply)
+        packet = Path(reply["packet"]).read_text()
+        self.assertIn("the working tree", packet)
+        self.assertNotIn("PR ", packet)
+        # This checkout is what they read, not files saved from a PR.
+        self.assertIn(f"The repository is {self.repo}.", packet)
+        self.assertNotIn("only from", packet)
+        given = self.entries["codex"]["command"]
+        self.assertIn(self.run_id, given)
+        text = (self.folder / f"co-review-input.{self.run_id}").read_text()
+        self.assertIn("+a = 2", text)
+        self.assertIn("+b = 1", text)
+
+    def test_the_codex_launch_can_read_the_repo(self):
+        # A `--raw` input would tie the diff to no checkout.
+        self.begin()
+        self.launches("--route", "cli")
+        self.assertNotIn("only from", self.launch("ok")["next"])
+        saved = self.folder / f"co-review-input.{self.run_id}.json"
+        report = json.loads(saved.read_text())
+        self.assertEqual(report["checkout"], str(self.repo))
+        self.assertTrue(report["untracked"])
+
+    def test_sandbox_files_are_never_reviewed_and_never_a_change(self):
+        for name in (".bashrc", ".mcp.json"):
+            (self.repo / name).touch()
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.json").touch()
+        (self.repo / ".mine").write_text("real\n")
+        self.begin()
+        raw = Path(self.prepared["raw"]).read_text()
+        self.assertIn("b/.mine", raw)
+        for name in (".bashrc", ".mcp.json", "settings.json"):
+            self.assertNotIn(name, raw)
+            self.assertIn(name, self.prepared["warnings"][0])
+        (self.repo / ".bashrc").unlink()
+        (self.repo / ".zshrc").touch()
+        self.launch("ok", "--route", "cli")
+
+    def test_a_tree_that_changed_is_not_reviewed(self):
+        self.begin()
+        (self.repo / "new.py").write_text("b = 3\n")
+        reply = self.launch("again", "--route", "cli")
+        self.assertIn("new.py", reply["reason"])
+        self.assertIn(f"abort --run {self.run_id}", reply["next"])
+        (self.repo / "new.py").write_text("b = 1\n")
+        self.entries, _ = self.launches()
+        self.ran("codex", "- x\nREVIEW_COMPLETE: FINDINGS")
+        (self.repo / "later.py").write_text("c = 1\n")
+        reply = self.collect("again", "--finished", "codex")
+        self.assertIn("later.py", reply["reason"])
+        (self.repo / "later.py").unlink()
+        self.collect("ok", own=False)
+
+    def test_a_changed_tree_ends_an_unattended_round(self):
+        self.begin((), "--non-interactive")
+        self.git("commit", "-q", "-am", "moved")
+        reply = self.launch("stop", "--route", "cli")
+        self.assertIn(self.head, reply["reason"])
+        self.assertEqual((self.outcome(), self.posted_or_none()), ("aborted", []))
+
+    def posted_or_none(self):
+        return self.posted() if (self.home / "gh.log").exists() else []
+
+    def test_what_cannot_be_reviewed_starts_nothing(self):
+        reply = self.prepare("stop", "--local", "--base", "nowhere")
+        self.assertIn("nowhere", reply["reason"])
+        (self.repo / "new.py").unlink()
+        self.git("checkout", "-q", "--", "old.py")
+        self.git("branch", "-f", "main", "HEAD")
+        self.check("preflight-freshness", "FRESHNESS: stale refs=main", 1)
+        self.config.unlink()
+        (self.repo / ".nojekyll").touch()
+        reply = self.prepare("stop", "--local", options=("--reviewers", "codex"))
+        self.assertIn("no change", reply["reason"])
+        self.assertIn(".nojekyll", reply["reason"])
+        self.assertFalse(self.config.exists())
+        self.assertFalse((self.home / ".claude").exists())
+
+    def test_the_diff_starts_at_the_merge_base(self):
+        self.git("stash", "push", "-q", "-u")
+        self.git("switch", "-q", "main")
+        (self.repo / "upstream.py").write_text("u = 1\n")
+        self.git("add", "upstream.py")
+        self.git("commit", "-q", "-m", "upstream")
+        self.git("switch", "-q", "topic")
+        self.git("stash", "pop", "-q")
+        self.begin()
+        self.assertNotIn("upstream.py", Path(self.prepared["raw"]).read_text())
+
+    def test_a_checkout_without_a_github_remote_is_still_recorded(self):
+        self.git("remote", "remove", "origin")
+        self.graded()
+        meta = self.saved(self.run_id, "meta.json")
+        self.assertEqual(meta["repo"], "local/repo")
+        reply = self.phase("fix-check", "again", *self.simple())
+        self.assertIn("wrong-head-remote", reply["reason"])
+        self.phase("close", "ok", *self.simple("deferred"))
+
+    def test_a_stale_base_is_asked_about(self):
+        self.check("preflight-freshness", "FRESHNESS: stale refs=main", 1)
+        self.assertIn("main", self.prepare("ask", "--local")["next"])
+        self.prepare("ok", "--local", "--non-interactive")
+
+    def test_a_ledger_that_keeps_failing_does_not_hold_the_round(self):
+        self.collected()
+        self.ledger.mkdir(parents=True)
+        self.assertIn("ledger", self.record("again")["failed"])
+        self.phase("close", "ok", *self.simple("deferred"))
+
+
+class LocalEarlierWorkTests(LocalCase):
+    def test_a_file_with_only_staged_work_is_not_committed(self):
+        self.git("add", "old.py")
+        (self.repo / "old.py").write_text("a = 1\n")
+        self.graded()
+        self.phase("fix-check", "ok", *self.simple())
+        (self.repo / "old.py").write_text("a = 3\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
+
+    def test_work_done_after_the_review_is_not_committed_with_a_fix(self):
+        (self.repo / "kept.py").write_text("k = 1\n")
+        self.git("add", "kept.py")
+        self.git("commit", "-q", "-m", "one more")
+        self.head = self.git("rev-parse", "HEAD")
+        self.graded()
+        (self.repo / "kept.py").write_text("k = 2\n")
+        reply = self.phase("fix-check", "ok", *self.simple())
+        self.assertEqual(reply["changed"], ["kept.py"])
+        (self.repo / "kept.py").write_text("k = 3\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["kept.py"]))
+
+
+class LocalFixTests(LocalCase):
+    def setUp(self):
+        super().setUp()
+        self.graded()
+        self.phase("fix-check", "ok", *self.simple())
+
+    def test_only_files_free_of_earlier_work_are_committed(self):
+        (self.repo / "old.py").write_text("a = 3\n")
+        (self.repo / "fix.py").write_text("f = 1\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), (["fix.py"], ["old.py"]))
+        self.git("add", "fix.py")
+        self.git("commit", "-q", "-m", "fix", "--", "fix.py")
+        fix = self.git("rev-parse", "HEAD")
+        reply = self.phase("push", "ok")
+        self.assertEqual(
+            shlex.split(reply["push"]),
+            [
+                *("git", "push", "--no-follow-tags", "--", "origin"),
+                f"{fix}:refs/heads/topic",
+            ],
+        )
+        self.assertIn("one commit", self.phase("fix-check", "ok")["next"])
+        self.assertIn("close", self.phase("next", "ok")["next"])
+        remote = self.home / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("config", f"url.{remote}.insteadOf", f"https://github.com/{REPO}.git")
+        self.git("push", "-q", str(remote), f"{fix}:refs/heads/topic")
+        reply = self.phase("close", "ok", *self.simple())
+        self.assertEqual((reply["fix_commit"], reply["pushed"]), (fix, True))
+
+    def test_fixes_in_files_with_earlier_work_need_no_commit(self):
+        (self.repo / "old.py").write_text("a = 3\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
+        self.assertIn(f"close --run {self.run_id}", reply["next"])
+
+    def test_a_mode_change_to_a_file_with_earlier_work_is_listed(self):
+        (self.repo / "old.py").chmod(0o755)
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
+
+    def test_a_block_never_ends_the_round_or_touches_the_tree(self):
+        self.git("commit", "-q", "-am", "the user's own commit")
+        self.git("commit", "-q", "--allow-empty", "-m", "and another")
+        for phase in ("fix-check", "push"):
+            reply = self.phase(phase, "again")
+            self.assertIn("never reset", reply["next"])
+        self.phase("close", "ok", *self.simple("deferred"))
 
 
 class PinnedCase(RecordCase):
