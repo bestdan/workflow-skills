@@ -13,6 +13,12 @@ class RetryDelayTests(unittest.TestCase):
     def test_no_attempts(self):
         self.assertEqual(retry_delay.parse_attempts(" "), [])
         self.assertEqual(retry_delay.longest([]), 0)
+        self.assertEqual(retry_delay.total([]), 0)
+
+    def test_some_attempts(self):
+        self.assertEqual(retry_delay.parse_attempts("1, 2,3"), [1, 2, 3])
+        self.assertEqual(retry_delay.longest([1, 4, 7]), 30)
+        self.assertEqual(retry_delay.total([1, 2, 3]), 7)
 
 
 if __name__ == "__main__":

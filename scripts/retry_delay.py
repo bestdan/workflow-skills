@@ -23,4 +23,4 @@ def longest(attempts):
 
 def total(attempts):
     """Seconds waited in all, across some attempts."""
-    return sum(attempts)
+    return sum(delay(a) for a in attempts)
