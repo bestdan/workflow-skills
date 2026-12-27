@@ -16,14 +16,17 @@ Usage:
       [--started <epoch> --ended <epoch>] [<one outcome per reviewer, below>]
   co-review-round.py record --run <id> --child <reconciler's child id>
       [--attempt <n>] [--model <model>]
+  co-review-round.py fix-check --run <id> [--decisions <file>] [--with-edits]
+  co-review-round.py push --run <id> [--commit <sha>]
+  co-review-round.py close --run <id> (--decisions <file> | --declined)
   co-review-round.py abort --run <id> --reason <text>
-  co-review-round.py next --run <id>
+  co-review-round.py next (--run <id> | --pr <number or URL>)
   co-review-round.py save-reply --run <id> --child <child id>
       (--reviewer <name> | --reconciler) [--attempt <n>]
 
 Run every phase from the session's own checkout. `prepare`, `launch`,
-`collect`, `record` and `abort` need the network, so run them outside the sandbox;
-`next` only reads. `save-reply` needs to be outside it only for a T3 child.
+`collect`, `record`, `fix-check`, `push`, `close` and `abort` need the network, so
+run them outside the sandbox; `next` only reads. `save-reply` needs to be outside it only for a T3 child.
 
 The last output line is one JSON object:
 
@@ -120,13 +123,54 @@ record
               transcript names none, as on T3. Give it on the first call: once the
               ledger write has been tried, it is ignored.
 
+fix-check
+  Says whether the checkout may be edited, by the PR guard's `fix`, and saves where
+  the fixes will be pushed. A PR that moved, merged or closed ends the round, and so
+  does any other block the agent cannot put right. A block on the checkout or on the
+  push target is `again`. When it passes, a fix commit that `push` allowed but that
+  never reached the PR is forgotten.
+  --decisions   the file `close` takes, as far as it is decided. Only `findings` is
+                read. The answer then has `verdict`, the overview's. With no finding
+                marked `fixed` there is nothing to edit, and the guard runs only
+                to see whether a fix that `push` allowed was withdrawn.
+  --with-edits  the round's own edits are there. Use it before staging and before
+                each later batch. The answer's `changes` shows what changed.
+
+push
+  Runs the PR guard's `push` on the fix commit, and hands back the exact push
+  command. It pushes nothing: the agent runs that line under its normal approval.
+  When the PR has merged without the fix, it ends the round with the way to save it.
+  --commit    the fix commit. Without it, the checkout's HEAD. The guard refuses one
+              that is not a single commit on the reviewed head.
+
+close
+  Ends the round. It checks that a pushed fix landed, then that the PR is still at
+  the head this round left, builds the final evidence, stamps the PR with it and
+  carries the pass to the fix commit when `co-review-carry.py` allows it. `again`
+  with `failed` made what it could, and a rerun makes only what is missing. Answers
+  are remembered, so a rerun needs no --decisions.
+  --decisions  a JSON object:
+                 findings             every graded finding, in the grades' order, as
+                                      {verdict, disposition, decoration}
+                 recommendation       `another round` or `no further round`
+                 consult_calls        [{confidence, kind}], or []
+                 verification_open    pre-merge checks still open
+                 post_release         checks that need a release. Default 0
+                 applied_behavioural  with a fix commit: how many applied fixes
+                                      change behaviour
+               references/stamping.md says what each value means.
+  --declined   the owner said no to publishing. Nothing is published.
+
 abort
   Marks the round aborted, and posts `failure` if this round's own pending
   status is still the live one. It leaves a status another round or a later step
   posted. Works from any checkout and any plugin version.
 
 next
-  Says where a round stands. Reads the state file only.
+  Says where a round stands. Reads the state files only.
+  --pr  find the PR's unfinished round, by this checkout's remotes. More than one is
+        a question. A round that began on another plugin version cannot go on, so it
+        is only listed.
 
 save-reply
   Copies a finished child's reply to the file the later steps read, so nobody
@@ -191,6 +235,7 @@ from typing import (
 SELF = Path(os.path.abspath(__file__))
 SCRIPTS = SELF.parent
 SKILL = SCRIPTS.parent / "skills" / "co-review"
+GUARDS = SKILL / "references" / "pr-guards.md"
 WRITTEN_STEPS = SKILL / "references" / "written-steps.md"
 
 PR_FIELDS = (
@@ -203,6 +248,8 @@ SECTIONS = {
     "github-actions": "GitHub Actions review",
     "read-only": "Chat-only review",
 }
+# How `close` ends a round.
+CLOSED = ("completed", "declined")
 # Seconds the bot has once `prepare` is done, by whether the round is attended.
 BOT_WAIT = {True: 900, False: 1200}
 # Pre-flight stops that a session with no handoff can get past, read-only.
@@ -223,6 +270,7 @@ def load(name: str) -> Any:
 args_script = load("co-review-args")
 classify_script = load("coreview_classify")
 dispatch_script = load("coreview-dispatch")
+evidence_script = load("co-review-evidence")
 guard_script = load("coreview-pr-guard")
 record = load("co-review-record-inputs")
 stamp_script = load("co-review-stamp")
@@ -284,6 +332,11 @@ def gh(what: str, *argv: str) -> str:
 
 def guard(phase: str, pr: Dict[str, Any], *extra: str) -> str:
     """Run the PR guard. Returns "" when it passes, else its reason."""
+    return guard_output(phase, pr, *extra)[0]
+
+
+def guard_output(phase: str, pr: Dict[str, Any], *extra: str) -> Tuple[str, str]:
+    """Run the PR guard. Returns its reason, or "", and what it printed."""
     code, out, err = script(
         "coreview-pr-guard.py",
         phase,
@@ -296,9 +349,10 @@ def guard(phase: str, pr: Dict[str, Any], *extra: str) -> str:
         *extra,
     )
     if code == 0:
-        return ""
+        return "", out
     line = last_line(out) or last_line(err)
-    return line.partition("reason=")[2] or line or f"the PR guard exited {code}"
+    reason = line.partition("reason=")[2] or line or f"the PR guard exited {code}"
+    return reason, out
 
 
 def require_guard(phase: str, pr: Dict[str, Any]) -> None:
@@ -306,8 +360,7 @@ def require_guard(phase: str, pr: Dict[str, Any]) -> None:
     if reason:
         stop(
             f"PR guard {phase}: {reason}",
-            "Report the reason. The ways to continue are in "
-            f"{SKILL / 'references' / 'pr-guards.md'}.",
+            f"Report the reason. The ways to continue are in {GUARDS}.",
         )
 
 
@@ -839,7 +892,15 @@ def end_round(run_id: str, reason: str) -> Tuple[bool, str]:
 
 
 def abort(args: argparse.Namespace) -> NoReturn:
-    saved_round(args.run)
+    outcome = saved_round(args.run)["outcome"]
+    if outcome in CLOSED:
+        raise Done(
+            "ok",
+            run_id=args.run,
+            status_posted=False,
+            reason=f"`close` has already ended this round: {outcome}",
+            next="Nothing.",
+        )
     posted, why = end_round(args.run, args.reason)
     raise Done(
         "ok",
@@ -850,9 +911,81 @@ def abort(args: argparse.Namespace) -> NoReturn:
     )
 
 
+def find_round(given: str) -> Tuple[str, Dict[str, Any]]:
+    """The one unfinished round for a PR, and any from other plugin versions.
+
+    Answers for itself when there is no such round.
+    """
+    url = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", given)
+    number = url[2] if url else given
+    # The checkout's own remotes, so that this phase never needs the network.
+    repos = [url[1]] if url else list(github_remotes().values())
+    if not repos:
+        again(
+            "this folder has no GitHub remote, so a PR number names no repo",
+            "Run the same command from the PR's checkout, or give --pr the PR's URL.",
+        )
+    wanted = {repo.lower() for repo in repos}
+    version = record.plugin_version(SCRIPTS.parent)
+    found: List[Dict[str, Any]] = []
+    older: List[Dict[str, Any]] = []
+    for path in sorted(record.DEFAULT_DIR.glob("*.inputs/round.json")):
+        try:
+            state = record.read_json(path)
+            answer = state["phases"]["prepare"]["answer"]
+            if state["outcome"] or str(answer["pr"]) != number:
+                continue
+            if answer["repo"].lower() not in wanted:
+                continue
+            meta = record.load_meta(path.parent, state["run_id"])
+        except (record.InputError, KeyError, TypeError):
+            continue
+        # Another version cannot go on with a round, and before `close` existed a
+        # finished round left no mark, so these are not offered.
+        (found if meta["co_review_version"] == version else older).append(state)
+    others = {"other_versions": [state["run_id"] for state in older]} if older else {}
+    if len(found) == 1:
+        return str(found[0]["run_id"]), others
+    if not found:
+        raise Done(
+            "ok",
+            reason=f"no unfinished round for PR {number} began on this plugin version",
+            **others,
+            next="A new round needs `prepare`."
+            + (
+                " Those in `other_versions` cannot go on. Some may have finished. "
+                "`abort` ends one that did not."
+                if older
+                else ""
+            ),
+        )
+    attended = any(state["args"]["interactive"] for state in found)
+    raise Done(
+        "ask" if attended else "stop",
+        reason=f"{len(found)} unfinished rounds for PR {number}",
+        rounds=[
+            {
+                "run_id": state["run_id"],
+                "head_sha": state["phases"]["prepare"]["answer"]["head_sha"],
+                "next": command("next", "--run", state["run_id"]),
+            }
+            for state in found
+        ],
+        **others,
+        next=("Ask which to go on with" if attended else "Go on with the newest")
+        + ", and run its `next`. `abort` ends the others.",
+    )
+
+
 def next_step(args: argparse.Namespace) -> NoReturn:
+    others: Dict[str, Any] = {}
+    if args.pr:
+        args.run, others = find_round(args.pr)
     state = saved_round(args.run)
     fields = {"run_id": args.run, "outcome": state["outcome"], "url": state["url"]}
+    fields.update(others)
+    if state["outcome"] in CLOSED:
+        raise Done("ok", **fields, next="Nothing. A new round needs `prepare`.")
     if state["outcome"] == "aborted":
         raise Done(
             "ok",
@@ -869,12 +1002,27 @@ def next_step(args: argparse.Namespace) -> NoReturn:
             next=f"Abort this round: {command('abort', '--run', args.run)} "
             "--reason 'prepare was interrupted'. Then run `prepare` again.",
         )
-    if "record" in state["phases"]:
+    if "close" in state:
+        step = (
+            "`close` is not finished. From the checkout, run: "
+            f"{command('close', '--run', args.run)}"
+        )
+    elif state.get("fix"):
+        step = (
+            f"`push` passed for {state['fix']}. To see whether it reached the PR, run "
+            f"this from the checkout: {command('push', '--run', args.run)} When it "
+            "has, finish step 12 of SKILL.md with `close`."
+        )
+    elif state.get("target"):
+        step = (
+            "`fix-check` passed, so the checkout may hold this round's edits. Compare "
+            "them with the findings, and go on from step 10 of SKILL.md. For the "
+            f"grades, run: {record_line(args.run, state['record'])}"
+        )
+    elif "record" in state["phases"]:
         step = (
             "`record` finished. For its answer, run this from the checkout: "
-            f"{record_line(args.run, state['record'])} The steps after it are "
-            "written ones, from step 9 of SKILL.md, which leave no mark here. "
-            "Continue after the last one that ran."
+            f"{record_line(args.run, state['record'])} Then take step 9 of SKILL.md."
         )
     elif state.get("record", {}).get("graded"):
         step = (
@@ -1197,7 +1345,11 @@ def run_phase(
     state = saved_round(args.run)
     stop_if_aborted(state)
     if state["outcome"]:
-        stop("this round was handed to the written steps", "Continue it there.")
+        # `close` gives a closed round's answer again.
+        if state["outcome"] not in CLOSED:
+            stop("this round was handed to the written steps", "Continue it there.")
+        if args.phase != "close":
+            stop(f"this round has ended: {state['outcome']}", "Start a new round.")
     if "prepare" not in state["phases"]:
         stop(
             "`prepare` did not finish",
@@ -1229,12 +1381,15 @@ def run_phase(
             if done.answer["result"] != "stop":
                 raise
             posted, why = end_round(args.run, done.answer["reason"])
+            graded = args.phase in ("fix-check", "push", "close")
             raise Done(
                 "stop",
                 reason=done.answer["reason"],
                 status_posted=posted,
                 **({} if posted else {"status_reason": why}),
-                next=f"Cancel any reviewer that has started. {done.answer['next']}",
+                **{k: v for k, v in done.answer.items() if k in ("fix_commit",)},
+                next=("" if graded else "Cancel any reviewer that has started. ")
+                + done.answer["next"],
             )
 
 
@@ -1300,6 +1455,43 @@ def stop_if_aborted(state: Dict[str, Any]) -> None:
         stop(f"the round was aborted: {state['abort_reason']}")
 
 
+def dirt() -> str:
+    """Name what makes the checkout dirty, and say which of it the sandbox made."""
+    argv = ["git", "--no-optional-locks", "status", "--porcelain", "-z"]
+    # Not `text`, which would strip the first entry's leading space.
+    entries = run([*argv, "--untracked-files=all"])[1].decode(errors="replace")
+    # A renamed file's old name follows as an entry of its own.
+    changed = [entry for entry in entries.split("\0") if entry]
+    empty = []
+    # `git status` names files from the top of the checkout, wherever it runs.
+    top = text(["git", "rev-parse", "--show-toplevel"])[1]
+    for entry in changed:
+        path = Path(top, entry[3:])
+        if entry.startswith("?? ") and path.name.startswith("."):
+            # A placeholder is an empty file, or a device such as /dev/null. One can go
+            # at any moment. A folder that git lists holds something, so it has a size.
+            try:
+                placeholder = path.stat().st_size == 0
+            except OSError:
+                placeholder = True
+            if placeholder:
+                empty.append(entry[3:])
+    shown = "; ".join(entry.strip() for entry in changed[:20])
+    more = f" and {len(changed) - 20} more" if len(changed) > 20 else ""
+    said = f"`git status` lists: {shown}{more}. " if changed else ""
+    if empty or not changed:
+        # With nothing left to list, they went while the guard's answer was read.
+        said += (
+            (f"Untracked and empty: {', '.join(empty)}. " if empty else "")
+            + "A sandboxed command puts empty files such as .bashrc and .mcp.json in the "
+            "checkout while it runs. Wait until every sandboxed command has ended, those "
+            "in the background too. Never stage or delete the files before that. One that "
+            "is still there then is real: ask the user about it, or report it and abort "
+            "the round when nobody is there. "
+        )
+    return said
+
+
 def check_dispatch(state: Dict[str, Any], line: str) -> None:
     pr = state["phases"]["prepare"]["answer"]
     reason = guard("dispatch", pr, f"--base={pr['base_sha']}")
@@ -1311,14 +1503,14 @@ def check_dispatch(state: Dict[str, Any], line: str) -> None:
     if reason in FIXABLE and state["args"]["interactive"]:
         again(
             f"PR guard dispatch: {reason}",
-            "Put the checkout back on the reviewed commit, clean, without a stash. "
+            (dirt() if reason == "dirty-checkout" else "")
+            + "Put the checkout back on the reviewed commit, clean, without a stash. "
             f"Then run: {line} If that is not possible, abort the round.",
         )
     if reason:
         stop(
             f"PR guard dispatch: {reason}",
-            "Report the reason. The ways to continue are in "
-            f"{SKILL / 'references' / 'pr-guards.md'}.",
+            f"Report the reason. The ways to continue are in {GUARDS}.",
         )
 
 
@@ -1968,8 +2160,12 @@ def answer_launch(run_id: str, plan: Dict[str, Any]) -> NoReturn:
                 {
                     **{k: v for k, v in entry.items() if k not in hidden},
                     "started": True,
-                    "next": "It has started. Join it through its host or its "
-                    "background task, and do not launch it again.",
+                    "next": "It has started. Join its background task, and do not launch "
+                    "it again."
+                    if entry["how"] == "cli"
+                    else "It was marked started. Join it through its host. If the host "
+                    "has no child for it, it never started: do not launch it now, and "
+                    f"give `collect` --failed {name}=never_launched.",
                 }
             )
     built = plan.get("input", {})
@@ -2705,8 +2901,8 @@ def recorded(
     pr = state["phases"]["prepare"]["answer"]
     pins = ("pr", "repo", "url", "head_sha", "base_sha", "head_branch", "base_branch")
     onward = (
-        "Go on with step 9 of SKILL.md. The array in `findings` holds the grades, and "
-        "steps 10 to 12 take the PR's values and `summary` from here."
+        "Go on with step 9 of SKILL.md. The array in `findings` holds the grades. Write "
+        "your decisions on them to a file, and run `fix_check` with it."
     )
     if kept["tree"] != "unchanged":
         onward += (
@@ -2721,6 +2917,8 @@ def recorded(
         tree=kept["tree"],
         coverage=state["phases"]["collect"]["answer"]["coverage"],
         written=kept["done"],
+        fix_check=command("fix-check", "--run", run_id, "--decisions", "FILE"),
+        close=command("close", "--run", run_id, "--decisions", "FILE"),
         **{key: pr[key] for key in pins},
         **(
             {
@@ -2734,6 +2932,598 @@ def recorded(
             else {"next": onward}
         ),
     )
+
+
+# --- fix-check, push and close ----------------------------------------------
+
+# What a decisions file can hold. `fix-check` reads only the findings.
+DECISIONS = (
+    *("findings", "recommendation", "consult_calls", "verification_open"),
+    *("post_release", "applied_behavioural"),
+)
+# Blocks on where the fixes would be pushed. The PR and its review still stand.
+NO_TARGET = (
+    *("default-branch", "unknown-default-branch", "wrong-upstream"),
+    *("ambiguous-upstream", "wrong-head-remote", "ambiguous-head-remote"),
+)
+
+
+def save_fields(run_id: str, **fields: Any) -> None:
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        stop_if_aborted(state)
+        record.write_json(path, {**state, **fields})
+
+
+def save_fix(run_id: str, fix: Optional[str], **fields: Any) -> None:
+    """Save the fix commit that `push` allowed, or that there is none."""
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        stop_if_aborted(state)
+        if state.get("fix") != fix:
+            # What `close` kept was decided with the other fix, or with none.
+            state.pop("close", None)
+        state["fix"] = fix
+        record.write_json(path, {**state, **fields})
+
+
+def require_grades(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    """The PR `prepare` pinned, once `record` has published the round's grades."""
+    same_round(run_id, state)
+    kept = state.get("record", {})
+    # A write that keeps failing does not hold the round: `record` said to go on.
+    if not kept.get("done"):
+        again(
+            "`record` has not finished",
+            f"Run it first: {record_line(run_id, kept)}"
+            if kept
+            else f"This gives its command: {collect_line(run_id)}",
+        )
+    pr: Dict[str, Any] = state["phases"]["prepare"]["answer"]
+    return pr
+
+
+def read_decisions(run_id: str, given: str) -> Dict[str, Any]:
+    """The decisions file, once its findings are the graded ones, in their order."""
+    try:
+        data = evidence_script.read_build_input(Path(given))
+        if not isinstance(data, dict) or "findings" not in data:
+            raise ValueError("expected an object with `findings`")
+        extra = sorted(set(data) - set(DECISIONS))
+        if extra:
+            raise ValueError(f"unknown key {', '.join(extra)}")
+        evidence_script.validate_findings(data["findings"], final=True)
+    except (OSError, ValueError) as exc:
+        raise record.InputError(f"cannot use {given}: {exc}") from exc
+    graded = [row["verdict"] for row in record.read_json(saved_findings(run_id))]
+    if [row["verdict"] for row in data["findings"]] != graded:
+        raise record.InputError(
+            f"cannot use {given}: `findings` must hold every graded finding, in the "
+            f"grades' order. Their verdicts are {json.dumps(graded)}"
+        )
+    return dict(data)
+
+
+def fix_line(args: argparse.Namespace) -> str:
+    given = ["--decisions", args.decisions] if args.decisions else []
+    edits = ["--with-edits"] if args.with_edits else []
+    return command("fix-check", "--run", args.run, *given, *edits)
+
+
+def fix_check(args: argparse.Namespace) -> NoReturn:
+    run_phase(args, fix_line(args), fix_check_round)
+
+
+def fix_check_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    run_id = args.run
+    pr = require_grades(run_id, state)
+    facts: Dict[str, Any] = {"run_id": run_id}
+    nothing = None
+    if args.decisions:
+        findings = read_decisions(run_id, args.decisions)["findings"]
+        facts["verdict"] = evidence_script.rolled_verdict(findings)
+        if not args.with_edits and all(f["disposition"] != "fixed" for f in findings):
+            nothing = Done(
+                "ok",
+                **facts,
+                edit=False,
+                next="No finding is marked `fixed`. Present the findings, as step 9 of "
+                "SKILL.md says. If the user's answers add a fix, mark it and run this "
+                "again before you edit.",
+            )
+    # A saved fix may have been withdrawn, which takes the guard to tell.
+    if nothing and not state.get("fix"):
+        raise nothing
+    # Once a target is saved, a later check must find the same one.
+    remote = [f"--remote={state['target']['remote']}"] if state.get("target") else []
+    edits = ["--with-edits"] if args.with_edits else []
+    reason, out = guard_output("fix", pr, *edits, *remote)
+    if reason:
+        fix_blocked("fix", reason, state, fix_line(args), facts)
+    target = json.loads(out.splitlines()[0].partition("phase=fix ")[2])
+    # The PR and the checkout are both at the reviewed head, so any fix was withdrawn.
+    save_fix(run_id, None, target=target)
+    if nothing:
+        raise nothing
+    if not args.with_edits:
+        raise Done(
+            "ok",
+            **facts,
+            edit=True,
+            target=target,
+            next="The checkout is clear to edit. Go on with step 9 of SKILL.md, then "
+            "apply the fixes. Before you stage them, and before a later batch, run: "
+            f"{command('fix-check', '--run', run_id, '--with-edits')}",
+        )
+    code, changes, err = script(
+        "tree-drift-guard.sh", "snapshot", f"{tree_snapshot(run_id)}.fix"
+    )
+    if code != 0:
+        raise record.InputError(f"could not read the changes: {last_line(err)}")
+    raise Done(
+        "ok",
+        **facts,
+        edit=True,
+        target=target,
+        changes=changes.splitlines(),
+        next="Check `changes` against your list of fixes, and never claim one that it "
+        "does not show. Stage only this round's files, by name, and make one commit on "
+        f"{pr['head_sha']}. Then run: {command('push', '--run', run_id)}",
+    )
+
+
+def fix_blocked(
+    phase: str, reason: str, state: Dict[str, Any], line: str, facts: Dict[str, Any]
+) -> NoReturn:
+    """Answer a guard block on `fix` or `push`. What the agent can put right is `again`."""
+    run_id = state["run_id"]
+    pr = state["phases"]["prepare"]["answer"]
+    why = f"PR guard {phase}: {reason}"
+    fix = state.get("fix")
+    if reason in ("head-moved", "checkout-head-moved") and fix:
+        # The guard compares the head first, so `merged` here means that the fix arrived.
+        arrived = guard("publish", {**pr, "head_sha": fix})
+        if arrived in ("", "merged"):
+            close_line = command("close", "--run", run_id, "--decisions", "FILE")
+            raise Done(
+                "ok",
+                **{**facts, "fix_commit": fix},
+                reason=f"{fix} is already the PR's head",
+                next="The fix is pushed, and a round pushes one commit. Leave any later "
+                f"change to a new round. {CLOSE_STEP}"
+                if not arrived
+                else "The PR has merged since. `close` checks that the fix landed. Write "
+                f"your decisions as step 12 of SKILL.md says, then run: {close_line}",
+            )
+    steps = {
+        "read-failed": "The guard could not read the PR or the checkout.",
+        "dirty-checkout": (dirt() if reason == "dirty-checkout" else "")
+        + "Clear what this round did not change, without a stash. Its own edits belong "
+        "in the fix commit, or are checked with `fix-check --with-edits`.",
+        "unexpected-fix-commit": "The fixes must be one commit, checked out, whose only "
+        f"parent is {pr['head_sha']}.",
+        "checkout-head-moved": "If this round's fixes are committed, go on with: "
+        f"{command('push', '--run', run_id)} Otherwise put the checkout back at "
+        f"{pr['head_sha']}, without a stash.",
+        "wrong-branch": f"The checkout must be on {pr['head_branch']}.",
+        "detached-head": f"The checkout must be on {pr['head_branch']}.",
+        **dict.fromkeys(
+            NO_TARGET,
+            f'The fixes have nowhere safe to go: see "Push and recovery" in {GUARDS}. '
+            "If that cannot be put right, mark them `deferred` and go on to `close`.",
+        ),
+    }
+    if reason in steps:
+        raise Done(
+            "again", **facts, reason=why, next=f"{steps[reason]} Then run: {line}"
+        )
+    raise Done(
+        "stop",
+        **facts,
+        reason=why,
+        next="Report the reason, and any edits or commit that stay in this checkout.",
+    )
+
+
+CLOSE_STEP = "Go on with step 12 of SKILL.md, which ends with `close`."
+
+
+def push(args: argparse.Namespace) -> NoReturn:
+    given = ["--commit", args.commit] if args.commit else []
+    run_phase(args, command("push", "--run", args.run, *given), push_round)
+
+
+def push_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    run_id = args.run
+    pr = require_grades(run_id, state)
+    line = command("push", "--run", run_id)
+    if not state.get("target"):
+        again(
+            "`fix-check` has not passed",
+            f"Run it first: {command('fix-check', '--run', run_id, '--with-edits')}",
+        )
+    fix = args.commit or text(["git", "rev-parse", "HEAD"])[1]
+    if fix == pr["head_sha"]:
+        again("the fixes are not committed", f"Commit them, then run: {line}")
+    facts = {"run_id": run_id, "fix_commit": fix}
+    reason, out = guard_output(
+        "push", pr, f"--fix-commit={fix}", f"--remote={state['target']['remote']}"
+    )
+    if reason == "merged":
+        recover(pr, fix, "the PR merged before the fix was pushed")
+    if reason:
+        fix_blocked("push", reason, state, line, facts)
+    save_fix(run_id, fix)
+    summary = text(["git", "show", "--stat", "--format=%s", fix])[1]
+    raise Done(
+        "ok",
+        **facts,
+        commit=summary.splitlines(),
+        push=last_line(out),
+        next="Run this exactly as printed, unsandboxed, under its normal approval: "
+        f"{last_line(out)} Then: {CLOSE_STEP}",
+    )
+
+
+def recover(pr: Dict[str, Any], fix: str, what: str) -> NoReturn:
+    """End a round whose PR merged without its fix, with the way to save the fix."""
+    reason, out = guard_output("base-target", pr, f"--fix-commit={fix}")
+    if reason:
+        raise Done(
+            "stop",
+            reason=f"{what}, and PR guard base-target: {reason}",
+            fix_commit=fix,
+            next=f"Report the reason, and that {fix} is only in this checkout.",
+        )
+    remote = last_line(out).partition("base-remote=")[2]
+    fetch = shlex.join(
+        ["git", "fetch", "--no-tags", "--", remote, f"refs/heads/{pr['base_branch']}"]
+    )
+    raise Done(
+        "stop",
+        reason=what,
+        fix_commit=fix,
+        next=f'Save the fix, as "Push and recovery" in {GUARDS} says. Run: {fetch} '
+        "Start a new branch at the commit it fetched, which is FETCH_HEAD. Then run: "
+        f"git cherry-pick {fix} Open a follow-up PR against {pr['base_branch']} in "
+        f"{pr['repo']}, with the user's approval of its title when they are there.",
+    )
+
+
+def close(args: argparse.Namespace) -> NoReturn:
+    given = ["--decisions", args.decisions] if args.decisions else []
+    given += ["--declined"] if args.declined else []
+    run_phase(args, command("close", "--run", args.run, *given), close_round)
+
+
+def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
+    run_id = args.run
+    if state["outcome"] in CLOSED:
+        # Before the version check, which would mark a finished round aborted.
+        if args.declined and state["outcome"] != "declined":
+            again("`close` has already published this round", "Report that. It stands.")
+        if args.decisions and state["outcome"] == "declined":
+            again("this round was declined, and has ended", "Report that. It stands.")
+        if args.decisions:
+            given = close_decisions(run_id, args.decisions, state.get("fix"))
+            if given != state["close"]["decisions"]:
+                again(
+                    "this round has already ended with other decisions",
+                    "Report that. Those stand.",
+                )
+        raise Done(**state["phases"]["close"]["answer"])
+    pr = require_grades(run_id, state)
+    kept = state.get("close", {"decisions": None, "done": {}})
+    fix = state.get("fix")
+    # Kept apart from `close`, whose receipts go when the decisions or the fix change.
+    stamped_before = state.get("stamped", False)
+    if args.declined and stamped_before:
+        again(
+            "the evidence is already on the PR, so the round cannot be declined",
+            f"Finish it: {command('close', '--run', run_id)}",
+        )
+    decisions = None
+    if not args.declined:
+        if args.decisions:
+            decisions = close_decisions(run_id, args.decisions, fix)
+        elif kept["decisions"] is None:
+            again(
+                "`close` has no decisions yet",
+                "Write them to a file, as step 12 of SKILL.md says. Then run: "
+                f"{command('close', '--run', run_id, '--decisions', 'FILE')}",
+            )
+        else:
+            decisions = kept["decisions"]
+        if decisions != kept["decisions"]:
+            kept = {"decisions": decisions, "done": {}}
+    if decisions is not None:
+        # Before anything can ask for a rerun, which then need not name the file.
+        save_fields(run_id, close=kept)
+    already = (
+        "The evidence was already on the PR, and nothing more was published."
+        if stamped_before
+        else "Nothing was published."
+    )
+    # Before the live head is checked, so a PR that merged goes to the recovery.
+    line = command("close", "--run", run_id, *(["--declined"] if args.declined else []))
+    if fix and landed(pr, fix, line):
+        finish_close(
+            run_id,
+            "declined" if args.declined else "completed",
+            Done(
+                "ok",
+                run_id=run_id,
+                fix_commit=fix,
+                written=kept["done"],
+                next=f"The PR is no longer open, and {pr['base_branch']} has the fix. "
+                f"{already} Report that.",
+            ),
+        )
+    if decisions is None:
+        finish_close(
+            run_id,
+            "declined",
+            Done(
+                "ok",
+                run_id=run_id,
+                **({"fix_commit": fix} if fix else {}),
+                written={},
+                next="Nothing was published. End with the chat summary, and run no "
+                "shadow landing.",
+            ),
+        )
+    check_live(run_id, pr, fix, line, kept["done"], already)
+    failed = publish(run_id, pr, fix, kept, line)
+    answer = closed(run_id, state, pr, fix, kept, failed, line)
+    if failed:
+        raise answer
+    finish_close(run_id, "completed", answer)
+
+
+def close_decisions(run_id: str, given: str, fix: Optional[str]) -> Dict[str, Any]:
+    """The whole decisions file, once it agrees with what the round pushed."""
+    data = {"post_release": 0, **read_decisions(run_id, given)}
+    counts = ["verification_open", "post_release"]
+    if fix:
+        counts.append("applied_behavioural")
+    problems = [
+        f"`{name}` must be a whole number, 0 or more"
+        for name in counts
+        if type(data.get(name)) is not int or data[name] < 0
+    ]
+    if not fix and data.get("applied_behavioural", 0) != 0:
+        problems.append("`applied_behavioural` must be 0 when nothing was pushed")
+    if data.get("recommendation") not in stamp_script.NEXT_ROUNDS:
+        problems.append(
+            f"`recommendation` must be one of {', '.join(stamp_script.NEXT_ROUNDS)}"
+        )
+    if not isinstance(data.get("consult_calls"), list):
+        problems.append("`consult_calls` must be an array, empty when there were none")
+    fixed = any(row["disposition"] == "fixed" for row in data["findings"])
+    if fixed and not fix:
+        problems.append("a finding is marked `fixed`, but `push` passed no fix commit")
+    if fix and not fixed:
+        problems.append(
+            f"`push` passed {fix}, but no finding is marked `fixed`. If it never reached "
+            f"the PR, put the checkout back at the reviewed head and run "
+            f"{command('fix-check', '--run', run_id)}"
+        )
+    if any(row["disposition"] == "posted" for row in data["findings"]):
+        problems.append("`posted` is only for a round that posts a review")
+    if problems:
+        raise record.InputError(f"cannot use {given}: {'; '.join(problems)}")
+    return data
+
+
+def landed(pr: Dict[str, Any], fix: str, line: str) -> bool:
+    """Whether the PR has ended with the fix in its base. False while it is open."""
+    try:
+        remote = guard_script.base_fetch_remote(pr["repo"])
+    except guard_script.Blocked as exc:
+        # An open PR has nothing to compare yet, so it needs no remote.
+        _, out, _ = script(
+            "pr-fix-guard.sh", "check", "--pr", str(pr["pr"]), "--repo", pr["repo"]
+        )
+        found = last_line(out).partition("state=")[2]
+        if found == "open":
+            return False
+        if found not in ("merged", "closed"):
+            again(
+                "could not read whether the PR is open", f"Run this once more: {line}"
+            )
+        raise Done(
+            "stop",
+            reason=f"could not check that the fix landed: {exc}",
+            fix_commit=fix,
+            next=f"Report the reason, and that {fix} is this round's fix commit.",
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise record.InputError(f"could not read the git remotes: {exc}") from exc
+    _, out, err = script(
+        "pr-fix-guard.sh",
+        *("verify", "--pr", str(pr["pr"]), "--commit", fix, "--repo", pr["repo"]),
+        *("--base", pr["base_branch"], "--remote", remote),
+    )
+    verdict = last_line(out).partition("verdict=")[2]
+    if verdict == "orphaned":
+        recover(pr, fix, f"the PR ended without the fix commit {fix}")
+    if verdict not in ("open", "landed"):
+        again(
+            f"could not check that the fix landed: {last_line(err) or 'unknown'}",
+            f"Run this once more: {line} If it repeats, report {fix} and abort the round.",
+        )
+    return verdict == "landed"
+
+
+def check_live(
+    run_id: str,
+    pr: Dict[str, Any],
+    fix: Optional[str],
+    line: str,
+    written: Dict[str, str],
+    already: str,
+) -> None:
+    """Refuse a PR that is not at the head this round leaves it at."""
+    reason = guard("publish", {**pr, "head_sha": fix or pr["head_sha"]})
+    if not reason:
+        return
+    if reason == "read-failed":
+        again(
+            "the PR guard could not read the PR",
+            f"Run this once more: {line} If it repeats, abort the round.",
+        )
+    if reason == "merged" and fix:
+        again("the PR merged during this call", f"Run this once more: {line}")
+    if reason == "merged":
+        finish_close(
+            run_id,
+            "completed",
+            Done(
+                "ok",
+                run_id=run_id,
+                written=written,
+                next=f"The PR has merged. {already} Report that.",
+            ),
+        )
+    if reason == "head-moved" and fix and not guard("publish", pr):
+        again(
+            f"{fix} has not reached the PR",
+            f"Run this, and the push command it prints: "
+            f"{command('push', '--run', run_id)} Then run: {line}",
+        )
+    raise Done(
+        "stop",
+        reason=f"PR guard publish: {reason}",
+        **({"fix_commit": fix} if fix else {}),
+        next="Report the reason. This round's stamp and status stay on "
+        f"{pr['head_sha']}, and the PR's new head needs a new round.",
+    )
+
+
+def publish(
+    run_id: str, pr: Dict[str, Any], fix: Optional[str], kept: Dict[str, Any], line: str
+) -> Dict[str, str]:
+    """Build the evidence, stamp it and carry the pass. Returns what failed, and why."""
+    said, done = kept["decisions"], kept["done"]
+    folder = record.DEFAULT_DIR
+    final = folder / f"{run_id}.final-findings.json"
+    record.write_json(final, said["findings"])
+    record.write_json(folder / f"{run_id}.consult-calls.json", said["consult_calls"])
+    behavioural = f"--applied-behavioural={said.get('applied_behavioural')}"
+    # Run again on a rerun too: its preview of the carry is as old as the call.
+    code, out, err = script(
+        "co-review-record-inputs.py",
+        "finish",
+        f"--run-id={run_id}",
+        f"--pr={pr['pr']}",
+        f"--head-sha={pr['head_sha']}",
+        f"--next-round={said['recommendation']}",
+        f"--verification-open={said['verification_open']}",
+        f"--post-release={said['post_release']}",
+        *([f"--fix-head={fix}", behavioural] if fix else []),
+    )
+    if code != 0:
+        why = [x for x in err.splitlines() if not x.startswith("LEDGER:")]
+        again(
+            "the final evidence was not built, and nothing was published: "
+            f"{last_line(chr(10).join(why)) or f'finish exited {code}'}",
+            f"Fix that, then run: {line} After a change to the decisions, add "
+            "--decisions FILE. If it repeats, report it and abort the round.",
+        )
+    lines = {x.partition(":")[0]: x for x in out.splitlines()}
+    done["ledger"] = lines["RECORDED"]
+    evidence = lines["EVIDENCE"].partition(": ")[2]
+    where = [f"--repo={pr['repo']}", f"--pr={pr['pr']}"]
+    where += [f"--expect-base-branch={pr['base_branch']}"]
+    where += [f"--evidence={evidence}", f"--summary={round_summary(run_id)}"]
+    if "stamp" not in done:
+        code, out, err = script(
+            "co-review-stamp.py",
+            *where,
+            f"--head={pr['head_sha']}",
+            f"--expect-current-head={fix or pr['head_sha']}",
+        )
+        if code != 0:
+            # The carry moves this record, so it waits for it.
+            return {"stamp": last_line(err) or f"co-review-stamp.py exited {code}"}
+        done["stamp"] = " ".join(filter(None, (last_line(out), last_line(err))))
+        save_fields(run_id, close=kept, stamped=True)
+    preview = lines["CARRY"]
+    if preview.startswith("CARRY: error"):
+        return {"carry": preview.partition("reason=")[2]}
+    if not preview.startswith("CARRY: eligible"):
+        done["carry"] = preview
+        return {}
+    code, out, err = script(
+        "co-review-carry.py",
+        *where,
+        f"--reviewed={pr['head_sha']}",
+        f"--head={fix}",
+        "--check-current-head",
+        f"--findings={final}",
+        behavioural,
+        f"--target-url={pr['url']}",
+    )
+    # 3 is a refusal, which is an answer.
+    if code not in (0, 3):
+        carried = last_line(out).partition("reason=")[2]
+        return {"carry": carried or last_line(err) or f"exited {code}"}
+    done["carry"] = last_line(out)
+    return {}
+
+
+def closed(
+    run_id: str,
+    state: Dict[str, Any],
+    pr: Dict[str, Any],
+    fix: Optional[str],
+    kept: Dict[str, Any],
+    failed: Dict[str, str],
+    line: str,
+) -> Done:
+    # What `references/shadow-landing.md` asks before a shadow landing.
+    posted = state["record"]["done"].get("status", "")
+    shadow = state["args"]["interactive"] and not posted.startswith("STATUS: skipped")
+    landing = f'"{SCRIPTS / "land-pr-shadow.sh"}" {pr["pr"]} --repo {pr["repo"]}'
+    onward = (
+        f"Run this unsandboxed: {landing} Read its last line as "
+        f"{SKILL / 'references' / 'shadow-landing.md'} says, and report the round."
+        if shadow
+        else "Report the round. It gets no shadow landing."
+    )
+    return Done(
+        "again" if failed else "ok",
+        run_id=run_id,
+        **({"fix_commit": fix} if fix else {}),
+        recommendation=kept["decisions"]["recommendation"],
+        written=kept["done"],
+        **(
+            {
+                "failed": failed,
+                "reason": f"not written: {', '.join(failed)}",
+                "next": f"Fix what `failed` says if you can, and run this once more: "
+                f"{line} It makes only the missing writes. If it fails again, do not "
+                "run it a third time. Report what failed, and run no shadow landing.",
+            }
+            if failed
+            else {"next": onward}
+        ),
+    )
+
+
+def finish_close(run_id: str, outcome: str, answer: Done) -> NoReturn:
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        stop_if_aborted(state)
+        state["outcome"] = outcome
+        facts = json.dumps(state.get("close", {}).get("decisions"), sort_keys=True)
+        state["phases"]["close"] = {
+            "inputs": hashlib.sha256(facts.encode()).hexdigest(),
+            "finished_at": int(time.time()),
+            "answer": answer.answer,
+        }
+        record.write_json(path, state)
+    raise answer
 
 
 # --- command line -----------------------------------------------------------
@@ -2826,11 +3616,25 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--child", required=True, help="the reconciler's child ID")
     p.add_argument("--attempt", type=int, default=1)
     p.add_argument("--model", help="the model the host says ran")
+    p = phases.add_parser("fix-check", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    p.add_argument("--decisions", metavar="FILE", help="what you decided so far")
+    p.add_argument("--with-edits", action="store_true")
+    p = phases.add_parser("push", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    p.add_argument("--commit", metavar="SHA", help="the fix commit, if not HEAD")
+    p = phases.add_parser("close", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--decisions", metavar="FILE", help="what you decided")
+    how.add_argument("--declined", action="store_true", help="publish nothing")
     p = phases.add_parser("abort", allow_abbrev=False)
     p.add_argument("--run", required=True)
     p.add_argument("--reason", required=True)
     p = phases.add_parser("next", allow_abbrev=False)
-    p.add_argument("--run", required=True)
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--run")
+    which.add_argument("--pr", metavar="NUMBER or URL")
     p = phases.add_parser("save-reply", allow_abbrev=False)
     p.add_argument("--run", required=True)
     p.add_argument("--child", required=True, help="the ID the host gave the child")
@@ -2841,8 +3645,14 @@ def parse(argv: List[str]) -> argparse.Namespace:
     args = parser.parse_args(own)
     if rest and args.phase != "prepare":
         parser.error(f"{args.phase} takes no /co-review arguments")
-    if args.phase != "prepare" and not record.RUN_ID_RE.match(args.run):
+    if args.phase == "next" and args.pr is not None:
+        if not re.fullmatch(r"\d+|https://github\.com/[^/]+/[^/]+/pull/\d+/?", args.pr):
+            parser.error(f"--pr {args.pr!r} is not a PR number or URL")
+    elif args.phase != "prepare" and not record.RUN_ID_RE.match(args.run):
         parser.error(f"--run {args.run!r} is not a run ID")
+    if args.phase == "push" and args.commit is not None:
+        if not guard_script.SHA.fullmatch(args.commit):
+            parser.error("--commit must be a full 40-character SHA")
     if args.phase in ("record", "save-reply"):
         if args.attempt < 1:
             parser.error("--attempt counts from 1")
@@ -2881,6 +3691,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         "launch": launch,
         "collect": collect,
         "record": record_phase,
+        "fix-check": fix_check,
+        "push": push,
+        "close": close,
         "abort": abort,
         "next": next_step,
         "save-reply": save_reply,

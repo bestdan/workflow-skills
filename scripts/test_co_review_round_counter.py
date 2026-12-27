@@ -143,6 +143,46 @@ class CounterTest(unittest.TestCase):
         # Three for the first round, with its question, and two for the second.
         self.assertEqual(summary["commands_per_round"]["median"], 2.5)
 
+    def test_a_whole_driver_round_with_a_fix_counts_every_command(self) -> None:
+        driver = "python3 /p/scripts/co-review-round.py"
+        reply = f'{{"result": "ok", "run_id": "{ONE}"}}'
+        push = "git push --no-follow-tags --force-with-lease=refs/heads/x:a -- o b:c"
+        names = ("launch", "collect", "record", "fix-check", "fix-check", "push")
+        phases = [ok(f"{driver} {name} --run {ONE}", reply) for name in names]
+        steps = [ok(f"{driver} prepare 7", reply), *phases, ok(push)]
+        # A round that is lost before `close` keeps the push it made.
+        self.write("a", steps)
+        self.assertEqual(self.summary()["commands_per_round"]["median"], 8)
+        closing = [
+            ok(f"{driver} close --run {ONE}", reply),
+            ok("/p/scripts/land-pr-shadow.sh 7 --repo o/r"),
+            ok("git push origin later-work"),
+        ]
+        self.write("a", [*steps, *closing])
+        summary = self.summary()
+        self.assertEqual(summary["commands_per_round"]["median"], 10)
+        self.assertEqual(summary["rounds"]["completed"], 1)
+
+    def test_a_round_found_by_its_pr_keeps_the_command_that_found_it(self) -> None:
+        reply = f'{{"result": "ok", "run_id": "{ONE}"}}'
+        driver = "python3 /p/scripts/co-review-round.py"
+        self.write("a", [ok(f"{driver} prepare 7", reply)])
+        self.write(
+            "b",
+            [
+                ok(f"{driver} next --pr 7", reply),
+                ok(f"{driver} close --run {ONE}", reply),
+            ],
+        )
+        self.assertEqual(self.summary()["commands_per_round"]["median"], 3)
+
+    def test_a_deleted_transcript_is_skipped_and_reported(self) -> None:
+        self.write("a", [init(ONE)])
+        gone = self.projects / "project" / "gone.jsonl"
+        gone.symlink_to(self.projects / "nowhere")
+        self.assertEqual(self.summary()["transcripts_gone"], 1)
+        self.assertIn("deleted before they were read: 1", self.run_main()[1])
+
     def test_a_driver_held_in_a_variable_is_recognised(self) -> None:
         held = 'D=/p/scripts/co-review-round.py; python3 "$D"'
         reply = f'{{"result": "ok", "run": "{ONE}"}}'

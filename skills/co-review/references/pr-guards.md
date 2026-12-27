@@ -10,6 +10,9 @@ to advance except in GitHub Actions mode.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" <phase> --mode <default|post|read-only> --pr <n> --repo <owner/name> --head <headRefOid> --base-branch '<baseRefName>' <phase arguments>
 ```
 
+In a round `co-review-round.py prepare` started, the driver runs every phase, so
+type these only on the [written steps](written-steps.md).
+
 Only exit 0 advances. Report the `PRCHECK:` reason on a block. Default
 mode requires an open PR by the authenticated GitHub user. For a fork PR,
 the head repository must belong to that author. The repository owner can
@@ -71,7 +74,8 @@ Require an open PR at the exact GitHub URL, `app/github-actions` with
 
 ## Review publication
 
-In default PR mode, run `publish` before the initial stamp and status
+In a round `prepare` started, `record` and `close` do all of this but shadow
+landing. By hand, in default PR mode, run `publish` before the initial stamp and status
 (including pending) and again after the attended approval wait, before final
 evidence. Use the reviewed SHA for `--head`, or the exact fix SHA after the
 intended push. This phase checks the live PR without requiring a checkout at
@@ -91,6 +95,9 @@ Explicit post mode keeps its step-8 stamp and guarded step-12 review. Local
 and read-only runs skip publication.
 
 ## Push and recovery
+
+In a round `prepare` started, `fix-check`, `push` and `close` run these checks. When
+the PR merged without its fix, they hand back the recovery commands.
 
 Run `fix` before the first edit. The guard uses the configured upstream
 when it targets the same branch. Without an upstream, it requires a unique
@@ -123,8 +130,10 @@ follow-up recovery. After a successful push, run `base-target` before checking
 whether a merge raced it. Pass the base branch saved in step 3. This guard
 checks the live PR's base branch and resolves the single fetch remote that
 addresses the PR's repository. Use its `base-remote` output even when the
-head push remote is different. If no unique base remote exists, or the guard
-otherwise blocks, stop and report the local fix commit.
+head push remote is different. While the PR is open there is nothing to
+compare, so a missing or ambiguous base remote does not matter. Once the PR has
+merged or closed, that block means stop and report the local fix commit. So does
+any other block, whatever the PR's state.
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh" verify --pr <n> --commit <fix-sha> --repo <owner/name> --base '<baseRefName>' --remote '<base-remote>'

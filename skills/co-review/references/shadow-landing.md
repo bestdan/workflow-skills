@@ -8,6 +8,9 @@ Rollout step 2). It never merges.
 
 ## When
 
+In a round `prepare` started, `close` prints the command below when it applies, and
+says so when it does not.
+
 Last in step 12: after the evidence re-stamp and any `co-review-carry.py` call,
 so the lander judges the PR as this round leaves it. When the round pushed a fix
 that was not carried, the new head has no `co-review` success, and the comment
@@ -23,6 +26,8 @@ Only in the default disposition, and not in every run of it:
   and with the tracker write that follows
   (`skills/deliver-task/references/landing.md`). Running it here as well would
   post the same comment twice.
+- **Not after a failed evidence stamp or carry.** The hold would show the failed
+  write, not the PR.
 - **Not when this run's `co-review` status call came back with exit 3**, which
   means the repo's owner is outside `WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS`
   ([`status.md`](status.md)). The lander has nothing to read there.

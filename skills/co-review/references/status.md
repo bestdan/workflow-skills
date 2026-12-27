@@ -52,8 +52,8 @@ the fix commit, marked as carried, rather than reposted as a review of it.
 ## The call
 
 In a round that `co-review-round.py prepare` started, `prepare` has posted
-`pending`, `record` posts the terminal status and `abort` posts the explicit
-`failure`. Use both commands below only on the [written steps](written-steps.md).
+`pending`, `record` posts the terminal status, `close` carries it and `abort` posts
+the explicit `failure`. Use both commands below only on the [written steps](written-steps.md).
 
 Keep the [publication guard](pr-guards.md#review-publication) and the status
 write in the same shell call so approval precedes the live check.
@@ -92,7 +92,8 @@ absolute plugin path. The script clips descriptions to GitHub's 140 characters.
 A round that passes but pushes wording fixes would otherwise leave the PR
 waiting on a round that reviews only those fixes, and finds more wording to
 fix. So at the very end of step 12, after the evidence re-stamp, and
-only when step 12 pushed a fix commit:
+only when step 12 pushed a fix commit, `close` runs this. Type it yourself only on the
+[written steps](written-steps.md#fix-and-finish):
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix-sha> --check-current-head --expect-base-branch '<baseRefName>' --findings <final-findings.json> --applied-behavioural <n> --evidence <evidence.json> --summary "<the stamp's summary>" --target-url <PR-url>
