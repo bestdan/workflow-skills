@@ -1,6 +1,6 @@
 ---
 description: Execute ready tasks — the unified, handler-dispatched verb for turning ready tasks into PRs
-allowed-tools: Bash(git *), Bash(gh *), Bash(claude *), Bash(find *), Bash(grep *), Bash(cat *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, Agent, mcp__linear, mcp__claude_ai_Linear, mcp__atlassian, mcp__claude_ai_Atlassian, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
+allowed-tools: Bash(git *), Bash(gh *), Bash(claude *), Bash(find *), Bash(grep *), Bash(cat *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, Agent, Skill, mcp__linear, mcp__claude_ai_Linear, mcp__atlassian, mcp__claude_ai_Atlassian, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"), mcp__t3-code__orchestrator_capabilities, mcp__t3-code__delegate_task, mcp__t3-code__task_status, mcp__t3-code__task_cancel, mcp__t3-code__t3_thread_send
 argument-hint: "[slug | --all | -n N] [--remote|--local] [--claim-only|--no-claim] [--project X] [--non-interactive]"
 ---
 
@@ -65,6 +65,15 @@ For the **tracker** handlers, the execution mode now splits by handler:
 Across all three trackers, `--claim-only` batches regardless (it reserves without
 executing — see the Claim / execute split below), and `/do-tasks <identifier>`
 claims one specific issue.
+
+### Who writes the code
+
+Wherever this command or a handler file says "do the work", first apply
+`${CLAUDE_PLUGIN_ROOT}/skills/select-coder/when-to-route.md`: a task above 2
+points goes to a routed coder, and every PR body carries a `Coder:` line that is
+checked before hand-off. `--remote` sessions are exempt: each runs a
+self-contained brief that does not route, so the brief has them write the code and
+put `Coder: in place (unreachable)` in the PR body.
 
 ### Claim / execute split (`--claim-only`, `--no-claim`)
 
@@ -629,7 +638,8 @@ capability is actually visible — inside the remote session** — via two concr
    (both probed 2026-09-05 and after, `dev_docs/research/2026-09-05-cloud-session-plugin-and-proxy.md`
    findings 1 and 9; see §4's gate), **and** a fresh clone has no local task config
    (`/task-config` gitignores `dev_docs/tasks/` by default) — so
-   inline the issue identifier, the claim+execute instructions, **and** the
+   inline the issue identifier, the claim+execute instructions, the PR body's
+   `Coder: in place (unreachable)` line, **and** the
    already-resolved **non-secret** Linear config the single-issue flow needs (the
    resolved `team`, `base_branch`, the issue's project scope, and its applicable
    `wip_limit`/`max_estimate`), mirroring the inline-prompt pattern in
@@ -934,7 +944,8 @@ step 5's self-check stops each session loudly on its own issue.
    (`/task-config` gitignores `dev_docs/tasks/`), and the handler's **prose** files
    are plugin files the prompt should carry rather than cite. Inline the issue
    number, the claim+execute instructions themselves (**not** a pointer to
-   `gh-issue-claim.md` or `claim-lock.md`), and the already-resolved **non-secret**
+   `gh-issue-claim.md` or `claim-lock.md`), the PR body's
+   `Coder: in place (unreachable)` line, and the already-resolved **non-secret**
    gh-issue config the single-issue flow needs: `gh-issue.repo` if set, the base
    branch, and `branch_prefix`. **Not `wip_limit`** — the dispatcher discharged
    that gate, so a session handed a limit is being invited to run a check it

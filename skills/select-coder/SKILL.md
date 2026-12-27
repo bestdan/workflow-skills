@@ -199,7 +199,7 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
    would clearly win, say so and name what it would take (e.g. "a paid Google
    AI Pro plan would unlock Gemini 4 Neon").
    When recommending a CLI backend, include a short operational note only when
-   it affects dispatch: "runs via Bash CLI, not Agent tool"; "needs unsandboxed
+   it affects dispatch: "runs as a T3 child thread" or "runs via Bash CLI, not Agent tool"; "needs unsandboxed
    Bash for network"; or "auth probe failed, unavailable." Keep the primary
    output as the ranked coder specs.
 
@@ -232,6 +232,8 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
 - Cost figures are directional, not billing-grade: the
   subscription-quota backend (agy) doesn't map cleanly to $/Mtok. Use the tiers.
 - When two candidates are within noise on the task's primary dimension,
-  prefer the cheaper/faster one and say that's the tiebreak.
+  prefer the cheaper/faster one and say that's the tiebreak. Never use it to
+  reorder a row that `matrix.md` marks as an owner decision.
 - This skill recommends; it never dispatches. Execution belongs to
-  orchestrate-coders (or the user).
+  orchestrate-coders (or the user). Whether a task must be routed at all is
+  [`when-to-route.md`](when-to-route.md).

@@ -323,6 +323,8 @@ The file is at dev_docs/tasks/<slug>.md with this content:
    ---
    Source task: dev_docs/tasks/<slug>.md (deleted in this PR)
 
+   Coder: in place (unreachable)
+
    Claims-task: <slug>'
    gh pr ready <pr>
    If gh pr ready fails, STOP here. Leave the PR draft with task-claim and report a pending human hand-off. Do not run the relabel below.

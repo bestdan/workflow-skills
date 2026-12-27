@@ -137,17 +137,17 @@ so, as `whole-codebase` does when gate 1 removes agy.
 select-coder consumes that profile rather than re-deriving one. The final
 `cross-vendor` row is a select-coder routing modifier, not an assess-task label.
 
-| `label`                  | Task profile                                    | 1st                                                              | 2nd                      | 3rd                                              |
-| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------ | ------------------------------------------------ |
-| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-6`                                           | `codex:gpt-6.3-astra`    | `opus:claude-fable-5-2`                          |
-| `standard-pr`            | Standard PR-sized feature or fix                | `opus:claude-sonnet-5-6`                                         | `codex:gpt-6.2-sol`      | `agy:Gemini 4 Neon (High)`†                      |
-| `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `opus:claude-haiku-5-5`                                          | `codex:gpt-6.1-terra`    | `agy:Gemini 4 Hydrogen (High)`†                  |
-| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-6`                                           | `opus:claude-sonnet-5-6` | `codex:gpt-6.3-astra`                            |
-| `latency-loop`           | Latency-critical tight loop                     | `agy:Gemini 4 Hydrogen (High)`†                                  | `codex:gpt-6.2-sol`      | `opus:claude-haiku-5-5`                          |
-| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5-6`                                         | `opus:claude-haiku-5-5`  | `codex:gpt-6.2-sol`*                             |
-| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5-6`                                           | `opus:claude-sonnet-5-6` | — (**never `gpt-5.6-sol`**; avoid codex-sandbox) |
-| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5-6`                                           | `opus:claude-fable-5-2`  | `codex:gpt-6.3-astra`                            |
-| `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                          |                                                  |
+| `label`                  | Task profile                                    | 1st                                                              | 2nd                             | 3rd                                              |
+| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------------- | ------------------------------------------------ |
+| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-6`                                           | `codex:gpt-6.3-astra`           | `opus:claude-fable-5-2`                          |
+| `standard-pr`            | Standard PR-sized feature or fix                | `codex:gpt-6.3-astra`                                            | `agy:Gemini 4 Neon (High)`†     | `opus:claude-sonnet-5-6`                         |
+| `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `codex:gpt-6.1-terra`                                            | `agy:Gemini 4 Hydrogen (High)`† | `opus:claude-haiku-5-5`                          |
+| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-6`                                           | `opus:claude-sonnet-5-6`        | `codex:gpt-6.3-astra`                            |
+| `latency-loop`           | Latency-critical tight loop                     | `agy:Gemini 4 Hydrogen (High)`†                                  | `codex:gpt-6.2-sol`             | `opus:claude-haiku-5-5`                          |
+| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5-6`                                         | `opus:claude-haiku-5-5`         | `codex:gpt-6.2-sol`*                             |
+| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5-6`                                           | `opus:claude-sonnet-5-6`        | — (**never `gpt-5.6-sol`**; avoid codex-sandbox) |
+| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5-6`                                           | `opus:claude-fable-5-2`         | `codex:gpt-6.3-astra`                            |
+| `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                                 |                                                  |
 
 †Removed by gate 1 on any repo with live secrets — these rows apply to clean or
 public repos only. `agy` additionally fails **gate 2** for unattended or parallel
@@ -155,17 +155,19 @@ work near the main checkout, so its rows survive only an attended, scoped run
 (or a `--cao-fleet` dispatch). Run the gates before reading a rank: a marked row
 is a candidate only once its gate has been shown not to fire.
 
-`standard-pr` leads with `opus:claude-sonnet-5-6` on FrontierCode: 46.6% at
-`medium` ($0.59 a task) and 52.1% at `xhigh` ($1.61), against
-`codex:gpt-6.2-sol`'s best of 43.8% at `max` ($1.29). Matched at `medium`,
-Sonnet 5.6 leads 46.6% to 38.3%. On TB 4.1 only Anthropic's own figure exists
-so far (67.9%, vendor-reported, against Sol's 61.5%). Sol stays
-2nd as the cross-vendor, OS-sandboxed option. When a packet is borderline
-hard, escalate to Opus 5.6 at `low` (56.2% for $1.28, about Sol's price)
-rather than raising Sonnet's effort.
+**`standard-pr` and `mechanical-bulk` lead with other vendors on purpose.** This
+is an owner decision (2026-12-27), not a benchmark result. The session that
+routes the task is usually Claude already, so ranking Claude first left the
+Codex and Antigravity subscriptions idle and put nearly all spend on one vendor.
 
-`mechanical-bulk` ranks on cost per packet and served window, not score: Haiku
-5.5 is the cheapest 1M window.
+- `standard-pr`: Sonnet 5.6 still scores highest per dollar on FrontierCode
+  (46.6% at `medium`, $0.59). Neon at `high` is level with it (46.2%, $4.38), and
+  6.3 Astra's one listed run is 44.1% at `max` ($4.56). Astra leads Neon because
+  codex has an enforced sandbox and passes both gates. Run it at `medium`: this
+  matrix has no `medium` figure for 6.3 Astra, and 6.2 Astra scored 42.2% there.
+  When a packet is borderline hard, escalate to Opus 5.6 at `low` (56.2%, $1.28).
+- `mechanical-bulk`: all three can do it, so quota decides. Haiku 5.5 is still
+  the pick for a packet that needs a 1M window.
 
 *`whole-codebase` is ranked by the window **actually served**, not the advertised
 one. Every Claude model here serves 1M, Haiku 5.5 included. Codex serves 500K at
@@ -264,14 +266,14 @@ frontend/visual and review-adjacent packets.
 
 ### codex (OpenAI Codex CLI)
 
-| Spec                  | Cost | Speed | Context | TB 4.1 | FC 2.0                       | Best for                                                                           |
-| --------------------- | ---- | ----- | ------- | ------ | ---------------------------- | ---------------------------------------------------------------------------------- |
-| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56)           | Top independent TB 4.1 score of any reachable model; architecture, long-horizon    |
-| `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | 61.5%  | 43.8% (max, $1.29)           | Default Codex implementation; best per-dollar Codex model, within a point of Astra |
-| `codex:gpt-6.1-terra` | $$   | fast  | 500K    | 53.3%  | —                            | Cheaper bulk and parallel fan-out where Sol is overkill                            |
-| `codex:gpt-6-luna`    | $    | fast  | 272K    | 15.2%  | 22.7% (max, $0.17)           | Trivial single-file edits only. Haiku 5.5 is stronger at the same price            |
-| `codex:gpt-6.2-astra` | $$$  | slow  | 272K    | 62.1%  | 44.2% (max, $5.97), AA 49.0% | Fallback if 6.3 Astra is unavailable                                               |
-| `codex:gpt-6.1-sol`   | $$   | fast  | 500K    | 60.9%  | 39.7% (max, $1.03)           | Fallback if 6.2 Sol is unavailable                                                 |
+| Spec                  | Cost | Speed | Context | TB 4.1 | FC 2.0                       | Best for                                                                               |
+| --------------------- | ---- | ----- | ------- | ------ | ---------------------------- | -------------------------------------------------------------------------------------- |
+| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56)           | Top independent TB 4.1 score of any reachable model; architecture, long-horizon        |
+| `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | 61.5%  | 43.8% (max, $1.29)           | Best per-dollar Codex model, within a point of Astra; use it when Astra quota is short |
+| `codex:gpt-6.1-terra` | $$   | fast  | 500K    | 53.3%  | —                            | Cheaper bulk and parallel fan-out where Sol is overkill                                |
+| `codex:gpt-6-luna`    | $    | fast  | 272K    | 15.2%  | 22.7% (max, $0.17)           | Trivial single-file edits only. Haiku 5.5 is stronger at the same price                |
+| `codex:gpt-6.2-astra` | $$$  | slow  | 272K    | 62.1%  | 44.2% (max, $5.97), AA 49.0% | Fallback if 6.3 Astra is unavailable                                                   |
+| `codex:gpt-6.1-sol`   | $$   | fast  | 500K    | 60.9%  | 39.7% (max, $1.03)           | Fallback if 6.2 Sol is unavailable                                                     |
 
 Codex loses little to lower effort: on FC, 6.2 Sol scores 38.3% at `medium`
 ($0.69) and 6.2 Astra 42.2% at `medium` ($2.47). 6.1 Terra has no run on

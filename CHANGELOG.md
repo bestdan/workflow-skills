@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.340.0] - 2026-12-27
+
+### Features
+
+- route larger tasks to Codex and agy via T3 [#1013] (#2234) (efe6009d)
+
 ## [2.339.0] - 2026-12-27
 
 ### Features
