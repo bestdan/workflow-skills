@@ -63,7 +63,18 @@ elif name == "repo view":
           else json.dumps({"defaultBranchRef": {"name": "main"}}))
 elif name == "api user":
     print("bestdan-bot")
+elif "--method" in args and "/issues/" in " ".join(args):
+    if world["fail_stamp"]:
+        sys.exit("gh: HTTP 502")
+    if world["move_on_stamp"]:
+        world["views"][0]["headRefOid"] = "c" * 40
+        (home / "world.json").write_text(json.dumps(world))
+    print(json.dumps({"html_url": "https://github.example/stamp"}))
+elif name.startswith("api --paginate") and args[2].endswith("/issues/7/comments"):
+    pass
 elif "--method" in args:
+    if world["fail_status"]:
+        sys.exit("gh: HTTP 502")
     if world["lock_state"]:
         for folder in (home / ".claude/co-review-input/record").glob("*.inputs"):
             folder.chmod(0o500)
@@ -179,6 +190,9 @@ class RoundCase(unittest.TestCase):
             "inline": [],
             "comments": [],
             "fail": [],
+            "fail_stamp": False,
+            "fail_status": False,
+            "move_on_stamp": False,
             "lock_state": False,
             "abort_during_post": False,
             "abort_during_view": None,
@@ -227,11 +241,25 @@ class RoundCase(unittest.TestCase):
         """The states of the statuses posted to GitHub, with their descriptions."""
         log = self.home / "gh.log"
         calls = [json.loads(line) for line in log.read_text().splitlines()]
-        return [(body["state"], body["description"]) for _, body in calls if body]
+        return [
+            (body["state"], body["description"])
+            for _, body in calls
+            if body and "state" in body
+        ]
 
     def saved(self, run, name="round.json"):
         folder = self.home / ".claude" / "co-review-input" / "record"
         return json.loads((folder / f"{run}.inputs" / name).read_text())
+
+    def counter(self):
+        spec = importlib.util.spec_from_file_location("counter", COUNTER)
+        assert spec is not None and spec.loader is not None
+        counter = importlib.util.module_from_spec(spec)
+        # NamedTuple resolves its annotations through sys.modules.
+        sys.modules["counter"] = counter
+        self.addCleanup(sys.modules.pop, "counter")
+        spec.loader.exec_module(counter)
+        return counter
 
     def assert_nothing_started(self):
         self.assertEqual(self.posted(), [])
@@ -1007,7 +1035,7 @@ class CollectCase(LaunchCase):
         if output is not None:
             Path(entry["output"]).write_text(output)
 
-    def transcript(self, prompt, reply):
+    def transcript(self, prompt, reply, model="claude-x"):
         path = self.home / f".claude/projects/p/s/subagents/agent-{self.AGENT}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         rows = [
@@ -1016,7 +1044,7 @@ class CollectCase(LaunchCase):
                 "type": "assistant",
                 "message": {
                     "id": "m",
-                    "model": "claude-x",
+                    **({"model": model} if model else {}),
                     "stop_reason": "end_turn",
                     "content": reply,
                 },
@@ -1128,11 +1156,9 @@ class CollectTests(CollectCase):
 
         # What the next step is given has to work as it stands.
         child = reply["reconciler"]
-        verify = ["sh", "-c", child["verify_tree"]]
-        subprocess.run(verify, cwd=self.repo, env=self.env, check=True)
         self.transcript(child["prompt"], "[]")
-        save = shlex.split(child["save"].replace("ID", self.AGENT))
-        self.answer(self.drive(*save[2:]), "ok")
+        line = shlex.split(child["record"].replace("ID", self.AGENT))
+        self.answer(self.drive(*line[2:]), "ok")
 
         # Finished: the answer is saved, and nothing in it can change.
         self.world(fail=["pr view"])
@@ -1141,7 +1167,7 @@ class CollectTests(CollectCase):
         self.collect("again")
         self.assertIn("collect", self.launch("again")["reason"])
         proc = self.drive("next", "--run", self.run_id)
-        self.assertIn(f"collect --run {self.run_id}", self.answer(proc, "ok")["next"])
+        self.assertIn(f"record --run {self.run_id}", self.answer(proc, "ok")["next"])
 
     def test_each_reviewer_is_settled_on_its_own(self):
         custom = [
@@ -1167,7 +1193,10 @@ class CollectTests(CollectCase):
         self.collect("again", "--finished", "crush")  # `launch` skipped it
         self.collect("again", "--finished", "late")  # it is on record as timed out
         self.ran("codex", "- a.py:1: x")
-        reply = self.collect("ok", "--failed", "gone=refused")
+        reply = self.collect("again", "--failed", "gone=refused", own=False)
+        self.assertEqual(list(reply["outstanding"]), ["claude"])
+        self.assertIn(f"collect --run {self.run_id} --findings FILE", reply["next"])
+        reply = self.collect("ok")
         rows = {n: (r["disposition"], r.get("reason")) for n, r in self.rows().items()}
         self.assertEqual(rows["late"], ("timed-out", "still running at its deadline"))
         self.assertEqual(rows["gone"], ("failed", "refused"))
@@ -1303,6 +1332,244 @@ class CollectGuardTests(CollectCase):
             ("--finished", "codex=../x"),
         ):
             self.assertEqual(self.drive(*run, *argv).returncode, 2)
+
+
+class RecordTests(CollectCase):
+    """`record`, from the reconciler's reply to the ledger, the stamp and the status."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.home / ".claude" / "co-review" / "findings.jsonl"
+
+    def begin_record(self):
+        self.begin(["codex"])
+        self.ran("codex", "- c.py:1: x\nREVIEW_COMPLETE: FINDINGS")
+        self.prompt = self.collect("ok", "--finished", "codex")["reconciler"]["prompt"]
+        self.transcript(self.prompt, self.verdicts("high", "wrong"))
+
+    def verdicts(self, *grades):
+        proof = {"high": "static", "medium": "static"}
+        return json.dumps(
+            [
+                {
+                    "verdict": grade,
+                    "sources": ["Reviewer A"],
+                    "file": "a.py",
+                    "line": 3,
+                    "issue": "i",
+                    "recommended_fix": "f",
+                    "rationale": "see a.py:3",
+                    "evidence": proof.get(grade, "contradicted"),
+                }
+                for grade in grades
+            ]
+        )
+
+    def record(self, result, *argv, child=None, script=SCRIPT):
+        argv = ("record", "--run", self.run_id, "--child", child or self.AGENT, *argv)
+        return self.answer(self.drive(*argv, script=script), result)
+
+    def stamps(self):
+        log = (self.home / "gh.log").read_text().splitlines()
+        bodies = [body for _, body in map(json.loads, log) if body and "body" in body]
+        return [body["body"] for body in bodies]
+
+    def counted(self, reply):
+        """Whether the baseline's counter takes this reply for a completed round."""
+        counter = self.counter()
+        line = f'python3 "{SCRIPT}" record --run {self.run_id} --child {self.AGENT}'
+        call = counter.Call("id", line, json.dumps(reply), False, "")
+        return counter.completed_runs(call) == {self.run_id}
+
+    def ledger_rows(self):
+        return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+    def test_one_command_goes_from_verdicts_to_the_status(self):
+        self.begin_record()
+        reply = self.record("ok")
+        self.assertTrue(self.counted(reply))
+        summary = "claude ✅ · codex ✅ — 2 findings: 1 high, 0 medium, 1 skipped"
+        self.assertEqual(reply["summary"], summary)
+        (stamp,) = self.stamps()
+        self.assertIn(summary, stamp)
+        self.assertIn(f"head={self.head}", stamp)
+        self.assertEqual(self.posted()[-1], ("success", "2 reviewers ran"))
+        run, *findings = self.ledger_rows()
+        self.assertEqual(run["run_id"], self.run_id)
+        self.assertEqual(run["reconciler_model"], "claude-x")
+        self.assertEqual(run["reconciled_at"], 978307242)
+        self.assertEqual([f["verdict"] for f in findings], ["high", "wrong"])
+        self.assertEqual(reply["tree"], "unchanged")
+        self.assertEqual(len(json.loads(Path(reply["findings"]).read_text())), 2)
+        self.assertIn("step 9", reply["next"])
+        for key in ("repo", "pr", "url", "head_sha", "head_branch", "base_branch"):
+            self.assertTrue(reply[key], key)
+
+        # Finished: a rerun answers from the state file and writes nothing.
+        posts = len(self.posted())
+        self.world(fail=["pr view"])
+        self.assertEqual(self.record("ok"), reply)
+        self.assertEqual((len(self.posted()), len(self.stamps())), (posts, 1))
+        self.assertEqual(len(self.ledger_rows()), 3)
+        self.assertIn("already recorded", self.record("again", child="b1")["reason"])
+        proc = self.drive("next", "--run", self.run_id)
+        self.assertIn(f"record --run {self.run_id}", self.answer(proc, "ok")["next"])
+
+    def test_the_hosts_model_is_used_only_when_the_reply_names_none(self):
+        for said, recorded in (("claude-x", "claude-x"), (None, "host-model")):
+            with self.subTest(said=said):
+                self.begin_record()
+                self.transcript(self.prompt, self.verdicts("high"), model=said)
+                self.record("ok", "--model", "host-model")
+                runs = [r for r in self.ledger_rows() if "reconciler_model" in r]
+                self.assertEqual(runs[-1]["reconciler_model"], recorded)
+
+    def test_a_failed_ledger_write_still_stamps_and_posts(self):
+        self.begin_record()
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.mkdir()  # nothing can be appended to a folder
+        reply = self.record("again")
+        self.assertEqual(list(reply["failed"]), ["ledger"])
+        self.assertFalse(self.counted(reply))
+        self.assertIn("cannot write", reply["failed"]["ledger"])
+        self.assertEqual(len(self.stamps()), 1)
+        self.assertEqual(self.posted()[-1][0], "success")
+        self.assertIn("step 9", reply["next"])
+
+        # The published grades stand, whatever the child says now.
+        self.transcript(self.prompt, self.verdicts("medium"))
+        posts = len(self.posted())
+        self.ledger.rmdir()
+        # A fix has been pushed since: the round is not aborted for it.
+        self.world(views=[{**self.view, "headRefOid": "c" * 40}])
+        self.assertIn("stale PR head", self.record("again")["failed"]["ledger"])
+        self.assertIsNone(self.saved(self.run_id)["outcome"])
+        self.world(views=[self.view])
+        self.assertEqual(self.record("ok")["verdicts"]["high"], 1)
+        self.assertEqual((len(self.posted()), len(self.stamps())), (posts, 1))
+        self.assertEqual(len(self.ledger_rows()), 3)
+
+    def cut_off(self, word, code, why):
+        """A driver whose one call naming `word` does its work and then ends badly."""
+        cut = self.home / "cut.py"
+        cut.write_text(
+            "import importlib.util as u, sys\n"
+            f"spec = u.spec_from_file_location('r', {str(SCRIPT)!r})\n"
+            "r = u.module_from_spec(spec); spec.loader.exec_module(r)\n"
+            "real = r.run\n"
+            "def run(argv, timeout=300):\n"
+            "    done = real(argv, timeout)\n"
+            f"    cut = any(str(a).endswith({word!r}) for a in argv)\n"
+            f"    return ({code}, b'', {why!r}) if cut else done\n"
+            "r.run = run\n"
+            "sys.exit(r.main())\n"
+        )
+        return cut
+
+    def test_nothing_is_published_on_a_ledger_call_that_was_cut_off(self):
+        self.begin_record()
+        reply = self.record("again", script=self.cut_off("finish", 127, "timed out"))
+        self.assertIn("timed out", reply["reason"])
+        self.assertEqual((self.stamps(), self.posted()[-1][0]), ([], "pending"))
+        # The ledger has these grades after all, so no others are taken.
+        self.assertEqual(len(self.ledger_rows()), 3)
+        self.transcript(self.prompt, self.verdicts("medium"))
+        reply = self.record("ok")
+        self.assertEqual(reply["verdicts"]["high"], 1)
+        self.assertIn("duplicate", reply["written"]["ledger"])
+        self.assertEqual(self.posted()[-1][0], "success")
+        self.assertEqual(len(self.ledger_rows()), 3)
+
+    def test_a_failed_stamp_does_not_hold_back_the_status(self):
+        self.begin_record()
+        self.world(fail_stamp=True)
+        reply = self.record("again")
+        self.assertEqual(list(reply["failed"]), ["stamp"])
+        self.assertEqual(self.posted()[-1][0], "success")
+        self.world(fail_stamp=False)
+        self.record("ok")
+        self.assertEqual(len(self.ledger_rows()), 3)
+
+    def test_a_status_that_was_not_posted_is_the_only_write_made_again(self):
+        self.begin_record()
+        self.world(fail_status=True)
+        failed = self.record("again")["failed"]
+        self.assertEqual(list(failed), ["status"])
+        self.assertIn("502", failed["status"])
+        self.world(fail_status=False)
+        killed = self.cut_off("co-review-status.py", -9, "")
+        failed = self.record("again", script=killed)["failed"]
+        self.assertEqual(failed, {"status": "co-review-status.py exited -9"})
+        self.record("ok")
+        self.assertEqual(self.posted()[-1][0], "success")
+        self.assertEqual((len(self.stamps()), len(self.ledger_rows())), (1, 3))
+
+    def test_a_pr_that_moves_after_the_stamp_gets_no_status(self):
+        self.begin_record()
+        self.world(move_on_stamp=True)
+        reply = self.record("again")
+        self.assertEqual(list(reply["failed"]), ["status"])
+        self.assertIn("PR guard publish", reply["failed"]["status"])
+        self.assertEqual(self.posted()[-1][0], "pending")
+        self.assertIsNone(self.saved(self.run_id)["outcome"])
+
+    def test_an_owner_who_gets_no_status_is_not_a_failure(self):
+        self.begin_record()
+        self.env["WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS"] = "someone-else"
+        self.assertIn("skipped", self.record("ok")["written"]["status"])
+        self.assertEqual(self.posted()[-1][0], "pending")
+
+    def test_only_this_runs_own_whole_reply_is_recorded(self):
+        self.begin_record()
+        other = self.prompt.replace(self.run_id, RUN)
+        for prompt, said, why in (
+            (other, self.verdicts("high"), "launch prompt"),
+            (self.prompt, "[{", "not valid"),
+        ):
+            self.transcript(prompt, said)
+            self.assertIn(why, self.record("again")["reason"])
+        self.assertFalse(self.ledger.exists())
+        self.assertEqual(self.stamps(), [])
+        # A corrected or relaunched child is still taken.
+        self.transcript(self.prompt.replace("attempt=1", "attempt=2"), "[]")
+        reply = self.record("ok", "--attempt", "2")
+        self.assertIn("0 findings", reply["summary"])
+
+    def test_grades_can_change_until_the_ledger_is_tried(self):
+        self.begin_record()
+        self.world(fail=["pr view"])
+        self.assertIn("could not read", self.record("again")["reason"])
+        self.world(fail=[])
+        self.transcript(self.prompt, self.verdicts("medium"))
+        self.assertEqual(self.record("ok")["verdicts"]["medium"], 1)
+
+    def test_a_pr_that_moved_ends_the_round_with_nothing_recorded(self):
+        self.begin_record()
+        self.world(views=[{**self.view, "baseRefName": "other"}])
+        self.assertIn("base-branch-moved", self.record("stop")["reason"])
+        self.assertFalse(self.ledger.exists())
+        self.assertEqual(self.stamps(), [])
+
+    def test_a_tree_that_changed_is_reported_and_does_not_end_the_round(self):
+        self.begin_record()
+        (self.repo / "new.txt").write_text("x\n")
+        reply = self.record("ok")
+        self.assertEqual(reply["tree"], "changed")
+        self.assertIn("`tree`", reply["next"])
+
+    def test_thin_coverage_is_recorded_and_posts_failure(self):
+        self.begin(["codex"], "--remote")
+        prompt = self.collect("ok")["reconciler"]["prompt"]
+        self.transcript(prompt, "[]")
+        self.record("ok")
+        self.assertEqual(self.posted()[-1][0], "failure")
+
+    def test_what_cannot_be_recorded_yet_says_so(self):
+        self.begin(["codex"])
+        self.assertIn("collect", self.record("again")["next"])
+        run = ("record", "--run", self.run_id, "--child")
+        for argv in ((*run, "../x"), (*run, self.AGENT, "--attempt", "0"), run[:-1]):
+            self.assertEqual(self.drive(*argv).returncode, 2)
 
 
 class SaveReplyTests(RoundCase):
@@ -1552,13 +1819,7 @@ class CounterTests(RoundCase):
     """The baseline's counter must read this driver's real commands and output."""
 
     def test_the_counter_recognises_a_real_round(self):
-        spec = importlib.util.spec_from_file_location("counter", COUNTER)
-        assert spec is not None and spec.loader is not None
-        counter = importlib.util.module_from_spec(spec)
-        # NamedTuple resolves its annotations through sys.modules.
-        sys.modules["counter"] = counter
-        self.addCleanup(sys.modules.pop, "counter")
-        spec.loader.exec_module(counter)
+        counter = self.counter()
 
         def call(argv):
             line = f'python3 "{SCRIPT}" {shlex.join(argv)}'

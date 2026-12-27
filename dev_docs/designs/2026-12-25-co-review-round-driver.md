@@ -190,15 +190,24 @@ has output. A rerun after `launch` finished checks the live PR only while someth
 left to start.
 
 **What PR 5 settled.** `collect` remembers its answers as `launch` does, and records
-each reviewer that is ready even when another is not. An outcome on record cannot
-change, and no answer can once the labels exist, because the recorder never changes a
-label. One call waits at most eight minutes for the bot, then returns `again`. Labels
+each reviewer that is ready even when another is not. A reviewer on record as finished
+cannot become failed or timed out, or the reverse. A corrected child ID or model is
+taken until the labels exist. After that no answer can change, because the recorder
+never changes a label. One call waits at most eight minutes for the bot, then returns `again`. Labels
 are shuffled, so a letter does not hint at a source. Everyone else who commented on
 the PR, other bots included, gets a label the recorder counts as a human's, and so do
 the awaited bot's reviews of earlier commits: neither is a reviewer of this round. The
 packet quotes every source line by line, so a comment cannot pass for another section.
 It names the saved diff rather than holding it. `--prereqs-ready-at` is not recorded:
 the bot wait now overlaps the reviews, and `collect` sees only when both have ended.
+
+**What PR 6 settled.** `record` answers `again` when a write fails, after making the
+others, so that `ok` always means the ledger has the round. A rerun makes only the
+missing writes. The grades can still change until the ledger write is first tried; from
+then on `record` refuses another child and no longer reads the reply, because the ledger
+never replaces a round. A PR that moved ends the round only while nothing is written.
+`record` takes `--model`, because a T3 thread does not name the model that ran. It
+returns the stamp's line as `summary`: the stamp and the carry in step 12 must repeat it.
 
 The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
 then. If the session is lost before that, the agent finds the
