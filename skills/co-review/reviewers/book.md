@@ -21,14 +21,12 @@ apply to it.
 
 ## Dispatch
 
-`launch` returns this prompt as an entry, once it has the gate's line. On the written
-steps, write it yourself.
-
-Dispatch it in step 5, in parallel with the CLI reviewers, once `coreview-dispatch.py input` has written `<REVIEWER-DIFF>` (its `reviewer_diff`).
+`launch` returns this prompt as an entry, once it has the gate's line. Dispatch it in
+step 5, in parallel with the CLI reviewers.
 Use `subagent_type: workflow-skills:co-review-book-reviewer` and run it in the background. Its
 prompt holds only:
 
-- the absolute path of `<REVIEWER-DIFF>`;
+- the absolute path of the reviewer diff;
 - the base ref and, in a PR mode, the PR number and its repo;
 - its marker, alone on a line: `co-review-child: run=<run_id> reviewer=book attempt=<n>`, where
   `<n>` is 1, and one more on each relaunch;
@@ -40,20 +38,9 @@ No rubric file and no conventions are attached: the agent file carries its own o
 If the harness has no such agent type (a claude.ai zip ships no `agents/`), skip `book` and log
 `agent type unavailable`. Do not fall back to a general-purpose agent with no Book procedure.
 
-Once it ends, give `collect` its agent ID: `--finished book=<agent id>`. The rest of this
-section is that work by hand, for the written steps. Time it as a host-managed child per
-[recording.md](../references/recording.md#timing-every-reviewer): write
-`date +%s > "$HOME/.claude/co-review-input/book.<run_id>.time"` before the launch and append a
-second stamp when it returns. Under `--non-interactive`, stop waiting at the 15-minute bound,
-stop the background agent task if the harness allows it, and record `book` as timed-out. Copy its
-reply to `$HOME/.claude/co-review-input/book.<run_id>.out` with `save-reply`, giving the
-agent ID the Agent tool returned ([the rules](../references/routes.md#saving-a-hosted-reply)),
-then classify:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run_id> --child <agent id> --reviewer book [--attempt <n>]
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-gate.py" classify book --output "$HOME/.claude/co-review-input/book.<run_id>.out" --stamps "$HOME/.claude/co-review-input/book.<run_id>.time"
-```
+Once it ends, give `collect` its agent ID: `--finished book=<agent id>`. Under
+`--non-interactive`, stop waiting at 15 minutes, stop the background agent task if the
+harness allows it, and give `--timed-out book`.
 
 `ran` sends the findings to the reconciler like any reviewer's. The `Rules read:` line is
 coverage, not a finding: carry it (`collect`'s `rules_read`) onto the reviewer line (`book ✅ 4 findings · rules: ruby,

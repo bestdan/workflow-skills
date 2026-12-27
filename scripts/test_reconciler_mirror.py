@@ -76,7 +76,10 @@ class ReconcilerMirrorTests(unittest.TestCase):
             self.assertIn("part of the installed plugin", note)
             guide = (skill / "SKILL.md").read_text()
             self.assertIn("[the bundled instructions](CLAUDE-AI-NOTE.md)", guide)
-            self.assertIn("In the plugin, also run the [saved completion gate]", guide)
+            self.assertIn("The round driver", note)
+            self.assertIn("references/written-steps.md#record-the-grades", note)
+            steps = (skill / "references/written-steps.md").read_text()
+            self.assertIn("### Record the grades", steps)
             grades = root / "grades.json"
             grades.write_text("[]")
             result = subprocess.run(

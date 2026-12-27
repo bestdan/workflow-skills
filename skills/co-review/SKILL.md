@@ -4,36 +4,11 @@ description: Use when the user wants a collaborative review of a PR — their ow
 allowed-tools:
   - Bash(date:*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co_review_verdicts.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-route.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-args.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-rule-drift.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/diff-anchor-check.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-gate.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/await-pr-review.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/land-pr-shadow.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/coreview-conventions.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/tree-drift-guard.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/coreview-preflight.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/preflight-conflict.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/preflight-cwd.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/preflight-freshness.sh":*)
-  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/reach-pr-branch.sh":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-codex-access.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
-  - Bash(GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
 ---
 
 # co-review — collaborative PR review
@@ -91,7 +66,7 @@ A built-in agent may be written as a bare string (`- copilot`) or, to set its `-
 
 **Resolution** is `scripts/co-review-args.py`, which `prepare` runs. Each reviewer it lists is `builtin`, run silently, or `custom` (untrusted, see the safety note below), whose `approved: false` means confirm the exact command first. Note every `ignored` entry in the run summary. `config: empty` is the user's remembered "none": never re-ask it.
 
-**Detection, gates, input and commands** are `launch`'s work in step 4. Rounds it does not cover do them [by hand](references/written-steps.md#step-5-start-the-reviewers).
+**Detection, gates, input and commands** are `launch`'s work in step 4.
 
 **Built-in reviewer files.** Each built-in reviewer's full playbook — auth/availability quirks, what its pre-flight gate checks, driving rules, the shape of its rendered command, and permission allow-rule(s) — lives in its own file under [`reviewers/`](reviewers/). **Before dispatching a reviewer, read its file** and follow it. Load only the files for the reviewers that will run, so a run pays for only those:
 
@@ -127,7 +102,7 @@ The governing rule: **any decision that would prompt takes the documented defaul
 - **Local reviewer agents** (the main Claude review and the reconciler sub-agent, in-process) — **no extra bound**; they don't wait on anything external.
 - **CLI reviewers** (`codex`, `agy`, `copilot`, `crush`, `grok` dispatched as local CLIs) — **15 min** each. Background the dispatch (`run_in_background: true`, per the **Long reviews** note) and stop waiting at 15 min; record a reviewer still running as timed out. **Kill the backgrounded process and discard its partial output** when you stop waiting, so no orphaned reviewer keeps running or emits late output into its scratch file after the run moves on.
 - **Host-managed external reviewers** — **15 min** each from launch. Follow the [host wait rules](references/routes.md#joining-host-managed-reviewers).
-- **Remote bots** (a GitHub bot review, e.g. Copilot) — **20 min** from the end of `prepare`. `collect` applies it and goes on with whatever landed. [By hand](references/written-steps.md#the-bot-wait-and-the-prs-comments), pass `--timeout 1200`.
+- **Remote bots** (a GitHub bot review, e.g. Copilot) — **20 min** from the end of `prepare`. `collect` applies it and goes on with whatever landed.
 
 **Per-decision defaults (each replaces a prompt):**
 
@@ -136,7 +111,7 @@ The governing rule: **any decision that would prompt takes the documented defaul
 - **Medium findings** (default disposition, steps 9/11) — there's no one to answer the per-item yes/no. Apply **only** the high auto-fixes; record every medium finding as a **deferred judgment call** in the summary (the `/deliver-task` caller logs these to its `QUESTIONS.md` for morning review). Never apply a medium item unattended. Tag a stack-reaching one (step 9) as a **provisional stack call**, with the reconciler's recommended pick as the provisional answer, and record it in the evidence record with `kind: stack`, which keeps the lander holding the PR until the owner confirms ([`references/stamping.md`](references/stamping.md#the-evidence-record)).
 - **Verification tests** (step 9) — no human is present to run the real-machine checks, and the agent-runnable items are not executed in that step anyway. Record **every** item as a deferred verification item in the summary; the `/deliver-task` caller carries them into the PR body and its hand-off. Report the empty list too, so the caller can tell "none needed" from "never derived".
 - **Next round** (step 12) — there is no one to put the recommendation to, so record it in the run summary — the template's **Next round** section, with the fix commit sha and the reason — and never launch the round yourself; the `/deliver-task` caller carries it into the hand-off, where a human decides in the morning. Under `--post --non-interactive` the section reads `not applicable`, as in step 13.
-- **`--post`** — use the step-11 event and post the high+medium set without a vetting prompt.
+- **`--post`** — post the high+medium set with the event `post` gives, without a vetting prompt.
 
 **Bot wait outcomes.** Continue reconciliation with the reviews that arrived. Record a confirmed unrequested bot as `skipped` and a requested bot that misses its deadline as `timed-out`. A timeout fails coverage even when two local reviewers ran.
 
@@ -190,7 +165,7 @@ label is the only signal of how hard each finding is meant to land.
 
 ## Steps
 
-1. **Choose the path.** PR rounds and `--local` ones go to step 2. For `--post`, or when Codex leads the session, follow [the written steps](references/written-steps.md) in place of steps 2 and 3 and come back where they say. The plugin path is `${CLAUDE_PLUGIN_ROOT}`: type it wherever a reference or playbook shows the variable, which is filled in only in this file.
+1. **Choose the path.** When Codex leads the session, start with [the written steps](references/written-steps.md), which say what they replace below. Every other round goes to step 2. The plugin path is `${CLAUDE_PLUGIN_ROOT}`: type it wherever a reference or playbook shows the variable, which is filled in only in this file.
 
 2. **Prepare the round.** Run this from the session's checkout, unsandboxed:
 
@@ -198,11 +173,11 @@ label is the only signal of how hard each finding is meant to land.
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" prepare --coordinator-model <this session's model> -- <each invocation argument, quoted>
    ```
 
-   Add `--no-handoff` before `--` when the harness cannot move a session to another worktree. The last line is JSON. Do what `next` says, and act on `result`: `ask` is a question for the user, `again` is a step to take before running the command it gives, and `stop` ends the run with `reason`. Never update, rebase or switch a branch unless the user agreed. On `ok` with `handed_to`, continue from that section of the written steps. Otherwise the round has started, with a run record. `mode` says which kind it is, and all but `local` and `read-only` have a pending status. Tell the caller `run_id` and `head_sha`, and put `warnings`, `ignored` and a `status` other than pending in the run summary.
+   Add `--no-handoff` before `--` when the harness cannot move a session to another worktree. The last line is JSON. Do what `next` says, and act on `result`: `ask` is a question for the user, `again` is a step to take before running the command it gives, and `stop` ends the run with `reason`. Never update, rebase or switch a branch unless the user agreed. On `ok` the round has started, with a run record. `mode` says which kind it is, and all but `local`, `read-only` and `post` have a pending status. Tell the caller `run_id` and `head_sha`, and put `warnings`, `ignored` and a `status` other than pending in the run summary.
 
-3. **Gather inputs.** Later steps and the references use the values `prepare` printed: `metadata` is the PR JSON (PR rounds only), `raw` the saved diff, `arguments` the `<args>` file, `config` the `<config>` path, `checkout` the `<checkout>`, and `head_sha`, `base_sha`, `head_branch` and `base_branch` the pinned `headRefOid`, `baseRefOid`, `headRefName` and `baseRefName`. **If a round `prepare` started must stop before its final status, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" abort --run <run_id> --reason "<why>"` as a command of its own**, which also resolves the pending status. After a lost session, `next --run <run_id>`, or `next --pr <n>`, says where it stands. The written steps use [status.md](references/status.md), and [wait for the bot and read the PR's comments](references/written-steps.md#the-bot-wait-and-the-prs-comments) here. Otherwise do neither now: `collect` does both, beside the reviews.
+3. **Gather inputs.** Later steps and the references use the values `prepare` printed: `metadata` is the PR JSON (PR rounds only), `raw` the saved diff, `arguments` the `<args>` file, `config` the `<config>` path, `checkout` the `<checkout>`, and `head_sha`, `base_sha`, `head_branch` and `base_branch` the pinned `headRefOid`, `baseRefOid`, `headRefName` and `baseRefName`. **If a round `prepare` started must stop before its final status, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" abort --run <run_id> --reason "<why>"` as a command of its own**, which also resolves the pending status. After a lost session, `next --run <run_id>`, or `next --pr <n>`, says where it stands. Don't wait for the bot or read the PR's comments now: `collect` does both, beside the reviews.
 
-4. **Launch the local reviewers.** Run this unsandboxed, even with no reviewers. Rounds on the [written steps](references/written-steps.md#step-5-start-the-reviewers) take steps 4 and 5 there instead.
+4. **Launch the local reviewers.** Run this unsandboxed, even with no reviewers.
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" launch --run <run_id> --route <cli, or the host's route> [--catalog <the host's listing, saved to a file>]
@@ -215,9 +190,9 @@ label is the only signal of how hard each finding is meant to land.
    - `host`: give the host `prompt`, `model`, and any `options` and `provider_instance`, as a read-only review.
    - `subagent`: start `subagent_type` in the background with `prompt`.
 
-   If the host or a permission check refuses a launch, run the command in its `if_refused`, or `if_model_unavailable` when that is the host's answer. An entry with neither has failed. To see what is left to start, run `launch --run <run_id>` again: it gives no line for a reviewer that has started. Never start one twice. Step 8's `collect` saves, classifies and records each one, and the bot. The written steps do that [by hand](references/written-steps.md#finish-the-reviews).
+   If the host or a permission check refuses a launch, run the command in its `if_refused`, or `if_model_unavailable` when that is the host's answer. An entry with neither has failed. To see what is left to start, run `launch --run <run_id>` again: it gives no line for a reviewer that has started. Never start one twice. Step 8's `collect` saves, classifies and records each one, and the bot.
 
-6. **Assess scope first.** `launch` has already run this guard and scored the change: use its `complexity`. The written steps do both here: in PR modes, re-run guard `dispatch` with the pinned head and base after the bot wait, even if step 5 launched nobody, and stop on failure. Then score the review input before reviewing lines with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"` as [documented](references/complexity.md). Open the summary with its two report lines and use the reference's thresholds to judge the signals below. After step 7, fill the **Coverage** line per [`references/coverage.md`](references/coverage.md). Don't flag every multi-file change. Signals that justify a split call:
+6. **Assess scope first.** `launch` has already run this guard and scored the change: use its `complexity`. Open the summary with its two report lines and use [the thresholds](references/complexity.md) to judge the signals below. After step 7, fill the **Coverage** line per [`references/coverage.md`](references/coverage.md). Don't flag every multi-file change. Signals that justify a split call:
    - Multiple unrelated concerns in one diff (e.g., a refactor + a feature + a config change).
    - Distinct logical units that could land independently without breaking each other.
    - A reviewer realistically cannot hold the whole change in their head.
@@ -232,7 +207,7 @@ label is the only signal of how hard each finding is meant to land.
    - Test coverage gaps that matter
      Skip nitpicks, formatting, and pre-existing issues. Produce a list of findings with `file:line`, the issue, and your suggested fix. Run a bare `date +%s` immediately before you start and again when the list is complete: both go to `collect`, which times your own review.
 
-8. **Collect the reviews, then spawn the reconciler.** Join each launched reviewer through its host or background task, or cancel it at its bound above. Save step 7's list to a file outside the worktree, naming no reviewer or person. By hand, [finish the reviews](references/written-steps.md#finish-the-reviews) instead. In the plugin, also run the [saved completion gate](references/recording.md#reviewer-completion) there. In a round `prepare` started, fill in `launch`'s `collect` command and run it unsandboxed, with a ten-minute limit:
+8. **Collect the reviews, then spawn the reconciler.** Join each launched reviewer through its host or background task, or cancel it at its bound above. Save step 7's list to a file outside the worktree, naming no reviewer or person. Fill in `launch`'s `collect` command and run it unsandboxed, with a ten-minute limit:
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" collect --run <run_id> --findings <file> --started <epoch> --ended <epoch> --finished <reviewer>[=<child ID>]...
@@ -240,7 +215,7 @@ label is the only signal of how hard each finding is meant to land.
 
    Every launched reviewer needs one outcome: `--finished` once its task ended, whatever it printed, with the child ID for a `host` or `subagent` entry; else `--timed-out <reviewer>` or `--failed <reviewer>=<reason>`. Add `--actual-model <reviewer>=<model>` when the host names one. As in step 2, do what `next` says until `ok`, which returns `reconciler`, plus `reviewers`, `skipped` and `coverage` for the reviewer line.
 
-   **Spawn it** as `reconciler.subagent_type` with `reconciler.prompt` unchanged. By hand, spawn [`co-review-reconciler`](../../agents/co-review-reconciler.md) read-only, with your packet, the diff, these rules and its marker line, after the [snapshot](references/written-steps.md#record-the-grades). Ask for only the JSON array. It has no `Edit`/`Write`/`NotebookEdit` on purpose: it must never author the fix it just graded. If the harness lacks that agent type, fall back to `general-purpose` **and** state in the prompt that the reconciler is read-only and must not modify any file, run any writing command, or stage anything.
+   **Spawn it** as `reconciler.subagent_type` with `reconciler.prompt` unchanged. [`co-review-reconciler`](../../agents/co-review-reconciler.md) has no `Edit`/`Write`/`NotebookEdit` on purpose: it must never author the fix it just graded. If the harness lacks that agent type, fall back to `general-purpose` **and** state in the prompt that the reconciler is read-only and must not modify any file, run any writing command, or stage anything.
 
    `collect` has built the packet to these rules, which bind one you build by hand. It cannot remove a name written inside a finding. Give it the full diff and every source's findings — your own, each local agent's, and every GitHub review and inline comment (with path + line; none in `--local` mode), bots and humans alike — each source relabelled to a neutral "Reviewer A", "Reviewer B", …, one label per source. **No name, login, or agent tag reaches it:** a finding graded under "Copilot" or a colleague's name is not a blind grade, and the reconciler should not know which list came from "you" or which came from codex. Keep the label → identity mapping yourself, because the recording below needs it, and tell the reconciler nothing about that recording or what it feeds.
 
@@ -255,13 +230,13 @@ label is the only signal of how hard each finding is meant to land.
 
    Worked examples of fixes that break the code they claim to repair are in [`references/judging-fixes.md`](references/judging-fixes.md).
 
-   **Record the grades before using them.** When it returns, put its ID in `reconciler.record` and run it unsandboxed. By hand, [record the grades](references/written-steps.md#record-the-grades) instead.
+   **Record the grades before using them.** When it returns, put its ID in `reconciler.record` and run it unsandboxed.
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" record --run <run_id> --child <its ID>
    ```
 
-   It checks the array and the tree, then writes the ledger, the PR stamp and the final status. Add `--model <model>` when only the host names the model that ran. A relaunch raises the prompt's `attempt` and passes `--attempt <n>`. As in step 2, do what `next` says; an `again` with `failed` made the other writes. If a permission check refuses, report it; never copy the reply another way. If the array still fails after a correction, report an incomplete review, `abort` the round, and never use the grades. `ok` returns `findings`, the file of graded findings, `summary`, the line later stamps repeat, and `written`, the receipts for the reviewer line. When `tree` is `changed`, report the drift without attribution and exclude unexpected edits from fixes; report `unverified` as that.
+   It checks the array and the tree, then writes the ledger and, in a default or `github-actions` round, the PR stamp and the final status. Add `--model <model>` when only the host names the model that ran. A relaunch raises the prompt's `attempt` and passes `--attempt <n>`. As in step 2, do what `next` says; an `again` with `failed` made the other writes. If a permission check refuses, report it; never copy the reply another way. If the array still fails after a correction, report an incomplete review, `abort` the round, and never use the grades. `ok` returns `findings`, the file of graded findings, `summary`, the line later stamps repeat, and `written`, the receipts for the reviewer line. When `tree` is `changed`, report the drift without attribution and exclude unexpected edits from fixes; report `unverified` as that.
 
 9. **Reconcile and present** to the user. Label every finding per **Comment style** above — exactly one label each: the reconciled tier's label **replaces** any prefix a reviewer agent already wrote into the finding text, so a downgraded item can't keep a stale `(blocking)`. A **wrong**, **not-applicable** or **out-of-scope** verdict puts a finding on the **Skipped** list, each with its verdict and the reconciler's reason, so the user can pull any of them back in.
 
@@ -271,7 +246,7 @@ label is the only signal of how hard each finding is meant to land.
 
    **Consult on the medium items before asking the user, and ask only what the consult leaves open.** In a `read-only` or `github-actions` round, report these items as deferred and skip the consult and fix prompts. A medium item is usually a technical question with a defensible answer, or a call too small to need the user at all. Run the `agent-guidance:consult` skill **once, over every medium item** except two kinds, which go to the user directly: those that are genuinely user-preference (priority, scope, whether the work is worth doing at all), and **stack-reaching** calls, whose answer later PRs build on (an interface, a name, a schema, a convention). Consult never settles a stack-reaching call, however confident it is. Consult's own rules decide the rest: its low-stakes test settles wording and taste calls without a consultant, and its step-4 table settles an agreed, confident, cheap-to-undo call. A fix applied to your own unmerged PR branch counts as cheap to undo there, so a decided item is acted on: a yes is applied in step 10 and a no is not. List each one only under **Decided without asking**, with its pick and the consultant's confidence and crux, or `low-stakes`; the Overview counts a yes among its fixes and a no among its skipped. Nothing waits on a decided item: when no calls are open, step 12 commits and pushes straight away. The user can still overturn any of them. Before the commit, step 11 handles it. After the push, defer the reversal to a fresh review on the new head as described in step 12. Only the items consult hands back become **Calls for you to make**, each carrying both picks and the crux. Co-review adds one rule to consult's brief: it holds the item, the diff hunk it concerns and the files the item cites, and **never the reconciler's verdict or rationale** — a consultant that sees the grade is checking the reconciler, not the code. **Without the consult skill** (agent-guidance not installed, or a claude.ai zip), fall back to one fresh, read-only, non-`fork` subagent — `Plan`, or `general-purpose` told it must not modify any file, run any writing command, or stage anything — given the same brief and told to commit to one answer per item, at the session's model tier or higher (pin the model; a type whose default is small, like `Explore`, is no second opinion). Put each recommendation to the user as a go/no-go; without consult's confidence nothing is decided for them. **A failed consult is never fatal** — if the subagent can't be spawned or doesn't come back, note it and ask the open questions as you would have without this rule, rather than stalling the review on it. This governs the **default disposition (your PR)**, where a medium item becomes a question you have to answer. It does not apply under `--non-interactive` (step 11 already skips every medium item there; there's no question to consult on), and it does not apply in `--post` mode, where medium findings aren't asked at all — they go onto the post-candidate list and you vet them at step 10.
 
-   **Compute the overview verdict after consult and fix planning.** Give each finding a `decoration` (`blocking`, `non-blocking`, `if-minor`) and a `disposition` (`fixed`, `deferred`, `posted`, `dropped`). Mark planned auto-fixes fixed, open calls and skipped blockers deferred, and dismissed findings dropped. In a `read-only` or `github-actions` round defer the high+medium findings and report `0 fixes`. In post mode defer the candidates pending vetting. In a round `prepare` started, write `{"findings": [{verdict, disposition, decoration}, …]}` to a file outside the worktree, every graded finding in the grades' order, and run `record`'s `fix_check` with it, unsandboxed. As in step 2, do what `next` says. `ok` returns the `verdict`, and `edit: true` when the checkout is clear for step 10. By hand, [roll it up](references/written-steps.md#fix-and-finish).
+   **Compute the overview verdict after consult and fix planning.** Give each finding a `decoration` (`blocking`, `non-blocking`, `if-minor`) and a `disposition` (`fixed`, `deferred`, `posted`, `dropped`). Mark planned auto-fixes fixed, open calls and skipped blockers deferred, and dismissed findings dropped. In a `read-only` or `github-actions` round defer the high+medium findings and report `0 fixes`. In post mode defer the candidates pending vetting. Write `{"findings": [{verdict, disposition, decoration}, …]}` to a file outside the worktree, every graded finding in the grades' order, and run `record`'s `fix_check` with it, unsandboxed. As in step 2, do what `next` says. `ok` returns the `verdict`, and `edit: true` when the checkout is clear for step 10.
 
    **Deriving section 2's verification tests.** These are the real-machine checks this diff needs — the ones `just check` and CI cannot cover by construction: driving the actual CLI in the actual shell, calling the real tracker API, tearing down a real worktree on the real OS. They are not unit tests; a gap in the test suite is a **finding**, not a verification test. For each item name five things: the command or action, the environment it needs (this machine / a remote host / CI / a specific OS), what a pass looks like, **who runs it** — you or the user — and **when it can run**: `pre-merge` (against the PR branch) or `post-release` (only once the change is merged, released and installed somewhere, such as a smoke test against a deployed host). An item you cannot run yourself, because it needs the user's own shell, real credentials, or a particular machine, is the user's, and must say so. Tag an item `post-release` only when no pre-merge form of it exists: the evidence record counts it apart, and the lander does not wait for it ([`references/stamping.md`](references/stamping.md#the-evidence-record)).
 
@@ -291,7 +266,7 @@ label is the only signal of how hard each finding is meant to land.
 
 **Default disposition (your PR):**
 
-10. **Apply high-confidence fixes**, once `fix-check` has answered `edit: true`, or [by hand](references/written-steps.md#fix-and-finish) guard `fix` passes, and the medium items step 9's consult decided yes, with Edit. **Except on a converged round: apply only the `(blocking)` findings, and defer every other item.** Decide convergence now, before editing. A round has converged when step 12 would recommend `no further round` from the yield alone: findings falling round over round, mostly refutations, a reviewer passing clean. A PR's first round never converges, because the rule needs an earlier co-review round on the PR: a `co-review` status on an earlier commit of the PR, or a stamp naming an earlier head. Judge the stamp from step 3's read of the PR's comments, not a fresh one: step 8 has since re-stamped it with this head. What step 12 records then follows from the case. **A first round, or any round not converged:** step 12 recommends from its usual signals. **A converged round with nothing committed:** step 12 records `no further round`. **A converged round with a committed `(blocking)` fix:** step 12 records `another round`, naming that fix, because `co-review-carry.py` refuses to carry a blocking fix and the new head has no review. Counting the deferred items, and how the carry and step 12 interact, including an item the user pulls back in, are in [`references/converged-round.md`](references/converged-round.md). Verify each applied fix:
+10. **Apply high-confidence fixes**, once `fix-check` has answered `edit: true`, and the medium items step 9's consult decided yes, with Edit. **Except on a converged round: apply only the `(blocking)` findings, and defer every other item.** Decide convergence now, before editing. A round has converged when step 12 would recommend `no further round` from the yield alone: findings falling round over round, mostly refutations, a reviewer passing clean. A PR's first round never converges, because the rule needs an earlier co-review round on the PR: a `co-review` status on an earlier commit of the PR. The stamp cannot show one, because step 8 has re-stamped it with this head. What step 12 records then follows from the case. **A first round, or any round not converged:** step 12 recommends from its usual signals. **A converged round with nothing committed:** step 12 records `no further round`. **A converged round with a committed `(blocking)` fix:** step 12 records `another round`, naming that fix, because `co-review-carry.py` refuses to carry a blocking fix and the new head has no review. Counting the deferred items, and how the carry and step 12 interact, including an item the user pulls back in, are in [`references/converged-round.md`](references/converged-round.md). Verify each applied fix:
     - Shell scripts: `bash -n`
     - Code: lint / type-check / tests if the project has them
     - Don't bundle in unrelated cleanups.
@@ -300,7 +275,7 @@ label is the only signal of how hard each finding is meant to land.
 11. **Wait for the user's answers** on the medium items step 9 left open; never wait on decided items alone. If step 9's `fix_check` answered `edit: false`, mark their fixes and run it again before the first edit; before a later batch, run step 12's `fix-check`. If they overturn a decided item before step 12 commits, undo its fix, or apply it if it was a no. Apply the open items they say yes to. Under `--non-interactive`, **skip every medium item**, as **Non-interactive mode** says.
 
 12. **Commit and push the changes.** Once the fixes are applied and verified:
-    - These commands are for a round `prepare` started. Run them unsandboxed, with no sandboxed command beside them, and do what `next` says. Other rounds [fix and finish by hand](references/written-steps.md#fix-and-finish).
+    - Run the driver's commands unsandboxed, with no sandboxed command beside them, and do what `next` says.
     - After all approved fixes and before staging, run the driver's `fix-check --run <run_id> --with-edits`. Check its `changes` against the fix list. Apply or drop missing fixes and run it again. Withhold applied claims lacking evidence. Quote the evidence with the commit SHA in the summary.
     - Stage only the files you changed for the fixes, and no work that was already there. Under `--local`, `fix-check` names the files to commit and those whose fixes stay uncommitted.
     - Make one commit, with a concise message summarizing the items addressed (e.g., `Apply co-review fixes`). Then run the driver's `push --run <run_id>`, and the push command it prints, exactly as printed, under its normal approval.
@@ -324,21 +299,25 @@ label is the only signal of how hard each finding is meant to land.
 
 **`--post` disposition (someone else's PR):**
 
-10. **Vet before posting.** Never touch the working tree — you don't own this code. The numbered post-candidate list is section 3 of the step-9 output; let the user deselect, edit the wording of, or pull a skipped finding into the candidates. Nothing is posted until the user explicitly approves the final set. If they approve none, stop and say so — post nothing. **Under `--non-interactive`** there is no one to vet: skip this gate and treat the reconciled high+medium set as the final post set (skipped findings stay excluded), then continue to step 11 — see **Non-interactive mode**.
+10. **Vet before posting.** Never touch the working tree — you don't own this code. The numbered post-candidate list is section 3 of the step-9 output; let the user deselect, edit the wording of, or pull a skipped finding into the candidates. Nothing is posted until the user explicitly approves the final set. If they approve none, run `close --run <run_id> --declined`, and say that nothing was posted. **Under `--non-interactive`** there is no one to vet: skip this gate and treat the reconciled high+medium set as the final post set (skipped findings stay excluded) — see **Non-interactive mode**.
 
-11. **Choose the verdict.** Mark step 10’s final comments `posted` and rejected candidates `dropped`. Pass the updated array on stdin to `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py" roll-up --stage 11 --post`. Ask the user to confirm or flip it (`APPROVE` ⇄ `REQUEST_CHANGES`; `COMMENT` only if the user names it). Under `--non-interactive`, submit it with the high+medium set.
+11. **Write the review.** Put one JSON object in a file outside the worktree:
+    - `findings` = step 9's array, with the final comments marked `posted` and every other finding `dropped`.
+    - `body` = opens with a short summary addressed to the author: what the review found and why the verdict is what it is. **Never open it with the complexity score**: the author needs the verdict first, not a number. The report lines and the Scope line go in only when Scope is 🟡 split recommended or 🟡 too big, after the summary, as the evidence for that ask ([`references/complexity.md`](references/complexity.md#where-the-report-goes)). Then come any findings that can't be anchored to a specific diff line (e.g., "missing test for X", whole-file concerns), each keeping its conventional-comment label.
+    - `comments` = an array of `{path, line, body}`, one per anchored candidate. Each `body` opens with the finding's conventional-comment label (see **Comment style**). `line` is the **actual file line number on the right/new side** of the diff (not a relative diff position).
+    - `coverage` = the Coverage line, which closes the posted body.
 
-12. **Post one batched PR review.** Require valid step-8 preflight and run PR guard `publish` immediately before each POST, including a retry. Write `<REVIEW>` with the step-11 script's `review-payload`, never by hand; it sets `commit_id` and `event`. `--event` is only for the user's flip. POST it with `gh api repos/<owner>/<name>/pulls/<n>/reviews --method POST --input <REVIEW>` on the step-2 repo. You write:
-    - `body` = opens with a short summary addressed to the author: what the review found and why the verdict is what it is. **Never open it with the complexity score**: the author needs the verdict first, not a number. The report lines and the Scope line go in only when Scope is 🟡 split recommended or 🟡 too big, after the summary, as the evidence for that ask ([`references/complexity.md`](references/complexity.md#where-the-report-goes)). Then come any findings that can't be anchored to a specific diff line (e.g., "missing test for X", whole-file concerns), each keeping its conventional-comment label. The Coverage line closes the body.
-    - `comments` = an array of `{path, line, body}`, one per anchored candidate. Each `body` opens with the finding's conventional-comment label (see **Comment style**). `line` is the **actual file line number on the right/new side** of the diff (not a relative diff position) — a comment on an unchanged line is rejected by the API. **Anchor-check every candidate before submitting** — a bad line rejects the whole review and posts nothing, so validate up front rather than reacting to a rejection:
+    Then run this unsandboxed, and do what `next` says:
 
-      ```bash
-      cat "<COMMENTS>" | python3 "${CLAUDE_PLUGIN_ROOT}/scripts/diff-anchor-check.py" --diff "<DIFF>"
-      ```
+    ```bash
+    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" post --run <run_id> --decisions <file>
+    ```
 
-      `<DIFF>` and `<COMMENTS>` are fixed absolute paths (not `$TMPDIR`); use the step-3 diff for `<DIFF>` and write the candidate `[{path, line, body}]` array to `<COMMENTS>`. The helper prints `{"anchored": [...], "unanchored": [...]}` on stdout — each entry keeps its original fields. Use `anchored` as the `comments` array above and fold every `unanchored` entry's `body` into the review's top-level `body` instead (each keeps its conventional-comment label). If GitHub still rejects the split, regenerate and retry once with the offending comment(s) moved to `body`.
+    It moves comments on lines outside the diff into the body (`moved`), since one bad line would make GitHub reject the whole review. `ask` returns `review`, the file GitHub would get, and its `event`. Show the user all of it. Ask them to confirm the verdict or flip it (`APPROVE` ⇄ `REQUEST_CHANGES`; `COMMENT` only if the user names it), and to approve posting it. Never pass `--approved` without that answer. New text or findings need a new `--decisions` run, and a new answer. Under `--non-interactive` it goes straight to `ok`.
 
-13. **Report the result.** Print the review URL (`gh pr view <n> --repo <owner>/<name> --json url` plus the review, or the API response's `html_url` — `<owner>/<name>` is the same resolved repo from step 2, not necessarily `cwd`'s). Don't commit or push anything — you changed no files. Print the template's **Next round** section with both fields filled — `Fix commit: not applicable — --post changes no files` and `Recommendation: not applicable` — there is no fix commit to judge, and saying so is what keeps an omitted section distinguishable from a forgotten one.
+12. **Post one batched PR review.** `ok` returns `post`, the one command that posts it. Run it as printed, under its normal approval. Then run `close --run <run_id>`, which finds the review on the PR, stamps the PR and returns `review_url`.
+
+13. **Report the result.** Print `review_url`. Don't commit or push anything — you changed no files. Print the template's **Next round** section with both fields filled — `Fix commit: not applicable — --post changes no files` and `Recommendation: not applicable` — there is no fix commit to judge, and saying so is what keeps an omitted section distinguishable from a forgotten one.
 
 ## Rules
 

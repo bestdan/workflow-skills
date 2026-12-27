@@ -102,9 +102,9 @@ FINISH_RE = re.compile(r"\bfinish\s+(?:\\\n\s*)?--")
 DRIVER = "co-review-round.py"
 DRIVER_RE = re.compile(
     r"(?:co-review-round\.py|\$\{?\w+\}?)[\"']?\s+(?:\\\n\s*)?"
-    r"(prepare|launch|collect|record|fix-check|push|close|abort|next|save-reply)\b"
+    r"(prepare|launch|collect|record|fix-check|push|post|close|abort|next|save-reply)\b"
 )
-DRIVER_CLOSING = {"record", "fix-check", "push", "close", "abort"}
+DRIVER_CLOSING = {"record", "fix-check", "push", "post", "close", "abort"}
 
 STEP_ONE_RE = re.compile(
     r"coreview-config-dir\.sh|co-review-args\.py"

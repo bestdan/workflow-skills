@@ -233,6 +233,15 @@ A read-only round takes the default reviewers when none are configured, without 
 modes `fix-check` gives only the verdict, and refuses a finding marked `fixed`. A
 GitHub Actions round whose coverage failed closes without final evidence.
 
+**What PR 10 settled.** A `--post` round has one more phase, `post`, between `fix-check`
+and `close`. It checks the comments' lines, builds the review and returns `ask` with all
+of it. Only `post --approved` prints the command that posts the review, which the agent
+runs under its own approval. A round that starts as `--non-interactive` gets the command
+at once, as before. `record` writes only the ledger, and the stamp now follows the
+review: the written steps used to stamp someone else's PR before the user had approved
+anything on it. `close` looks for the review on the PR before it stamps, so a post that
+failed leaves no stamp, and `close --declined` ends a round with nothing posted.
+
 The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
 then. If the session is lost before that, the agent finds the
 child in its host's list or starts that reviewer again.
@@ -556,9 +565,10 @@ co-review commands in the count. A session that prompts asks once per phase.
 | `--post`                  | PR 10      | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Claude Code lead          | All PRs    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Codex lead                | Not yet    | The [test round](#the-codex-led-test-round) failed on 2026-12-27, so Codex leads stay on `written-steps.md` until issue [#2241](https://github.com/bestdan/workflow-skills/issues/2241) adds the reader for [the chosen binding](#binding-a-codex-sub-agent) and a round with native children passes. The owner's Codex wrapper now uses the plugin's file names (PR [bestdan/dotfiles#1784](https://github.com/bestdan/dotfiles/pull/1784)). Replies from T3 children use `save-reply` (section 3) |
-| claude.ai zip             | Stays      | It has no driver to run. Its `CLAUDE-AI-NOTE.md` sends the reader to step 8, so that text must stay in a file the zip ships                                                                                                                                                                                                                                                                                                                                                                         |
+| claude.ai zip             | Stays      | It has no driver to run. Its `CLAUDE-AI-NOTE.md` sends the reader to step 8 and to items 1 to 3 of "Record the grades" in `written-steps.md`, so both must stay in files the zip ships                                                                                                                                                                                                                                                                                                              |
 
-Until its PR lands, each mode stays on the written steps.
+Every mode has now moved, so only a Codex lead still runs a round by the written steps.
+The claude.ai zip uses only items 1 to 3 of their "Record the grades".
 
 ## 6. What gets removed
 

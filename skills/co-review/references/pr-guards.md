@@ -97,8 +97,9 @@ if eligible. Carry checks the pinned base branch and fix head before its
 stamp and status. Follow [shadow landing](shadow-landing.md) in attended
 default mode after successful publication.
 
-Explicit post mode keeps its step-8 stamp and guarded step-12 review. Local
-and read-only runs skip publication.
+In post mode the review goes up first, once the user has approved it, and the stamp
+follows. Each needs its own `publish` check immediately before it. Local and read-only
+runs skip publication.
 
 ## Push and recovery
 

@@ -21,9 +21,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py" --diff-file "<step-3-sa
 `<checkout>` is the absolute path of the tree step 3 established, so the
 script can read its `.gitattributes` for `linguist-generated` paths.
 
-**Type the path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`**, the absolute
-plugin path step 6 shows. The variable is substituted in SKILL.md only, not in
-this file and not in the Bash environment, so the line above copied literally
+**Type the plugin's absolute path in place of `${CLAUDE_PLUGIN_ROOT}`.** The variable is
+not expanded in this file or in the Bash environment, so the line above copied literally
 runs `/scripts/pr-complexity.py`.
 
 - `--local`: first run `git merge-base <base> HEAD` as a call of its own,

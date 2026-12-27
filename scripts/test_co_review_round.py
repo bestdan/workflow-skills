@@ -328,14 +328,6 @@ class PrepareTests(RoundCase):
         self.assertIn("else/where", reply["reason"])
         self.assertIn(REPO, reply["reason"])
 
-    def test_other_modes_go_to_their_written_section(self):
-        written = (ROOT / "skills/co-review/references/written-steps.md").read_text()
-        for flag in ("--post",):
-            with self.subTest(flag=flag):
-                section = self.prepare("ok", flag)["handed_to"]
-                self.assertIn(f"\n## {section}\n", written)
-        self.assertFalse((self.home / "gh.log").exists())
-
     def test_bad_and_conflicting_flags(self):
         self.assertIn("unknown flag", self.prepare("stop", "--nope")["reason"])
         self.assertIn("exclusive", self.prepare("ask", "--local", "--post")["reason"])
@@ -2294,7 +2286,8 @@ class PinnedCase(RecordCase):
     def begin(self, reviewers, *argv):
         names = "".join(f"\n  - {name}" for name in reviewers)
         self.config.write_text(f"local_reviewers:{names}\n")
-        argv = ("7", *self.ARGUMENTS, *argv)
+        pr = () if URL in self.ARGUMENTS else ("7",)
+        argv = (*pr, *self.ARGUMENTS, *argv)
         self.prepared = self.prepare("ok", *argv, options=self.OPTIONS)
         self.run_id = self.prepared["run_id"]
         gate = ("--book", "GATE: pass agent=book") if "book" in reviewers else ()
@@ -2491,6 +2484,279 @@ class ActionsTests(PinnedCase):
         self.world(views=[self.view])
         self.prepare("stop", "7", *self.ARGUMENTS)
         self.assert_nothing_started()
+
+
+class PostCase(PinnedCase):
+    """Someone else's PR, which gets one review and only once the owner approves it."""
+
+    ARGUMENTS: "tuple[str, ...]" = ("--post",)
+    REVIEW_URL = f"{URL}#pullrequestreview-1"
+
+    def setUp(self):
+        super().setUp()
+        self.check("preflight-cwd", f"CWD: ok ref=none cwd={self.repo}")
+        self.view["author"] = {"login": "someone"}
+        self.world(views=[self.view])
+
+    def graded(self):
+        self.begin_record()
+        return self.record("ok")
+
+    def review(self, high="posted", comments=(("x.py", 1), ("a.py", 3)), **changes):
+        said = {
+            "body": "Two things to look at.",
+            "comments": [
+                {"path": path, "line": line, "body": f"about {path}"}
+                for path, line in comments
+            ],
+            "coverage": "Coverage: 2 reviewers ran",
+        }
+        return self.decide(high, **{**said, **changes})
+
+    def sent(self, reply):
+        """What the printed command would send, after checking the command itself."""
+        argv = shlex.split(reply["post"])
+        where = f"repos/{REPO}/pulls/7/reviews"
+        self.assertEqual(argv[:6], ["gh", "api", where, "--method", "POST", "--input"])
+        self.assertNotIn("$", reply["post"])
+        return json.loads(Path(argv[6]).read_text())
+
+    def land(self, reply, **changes):
+        """Put the review on the PR, as GitHub would after the printed command."""
+        sent = self.sent(reply)
+        row = {
+            "state": {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[
+                sent["event"]
+            ],
+            "commit_id": sent["commit_id"],
+            # GitHub stores the body without its last newline, and with its own ends.
+            "body": sent["body"].strip().replace("\n", "\r\n"),
+            "html_url": self.REVIEW_URL,
+            "id": 1,
+            **changes,
+        }
+        self.world(reviews=[row])
+
+    def assert_silent(self):
+        """Nothing at all has gone to GitHub."""
+        calls = map(json.loads, (self.home / "gh.log").read_text().splitlines())
+        self.assertEqual([args for args, body in calls if body or "POST" in args], [])
+
+
+class PostTests(PostCase):
+    def test_nothing_goes_to_the_pr_before_the_owner_approves(self):
+        recorded = self.graded()
+        self.assertTrue(self.counted(recorded))
+        self.assertEqual(self.prepared["mode"], "post")
+        self.assert_reads_the_pinned_files()
+        self.assertEqual(list(recorded["written"]), ["ledger"])
+        self.assertNotIn("close", recorded)
+        self.assertIn(" post --run ", recorded["post"])
+        reply = self.phase("fix-check", "ok", *self.decide())
+        self.assertEqual((reply["event"], reply["edit"]), ("APPROVE", False))
+        self.assertIn("no `push`", self.phase("push", "again")["reason"])
+        self.assertIn("no review yet", self.phase("post", "again")["reason"])
+
+        shown = self.phase("post", "ask", *self.review())
+        self.assertNotIn("post", shown)
+        self.assertIn("approve", shown["next"])
+        self.assertIn("not on the PR", self.phase("close", "again")["reason"])
+        self.assertEqual(self.phase("post", "ask")["review"], shown["review"])
+        self.assertIn("waits for the owner", self.phase("next", "ok")["next"])
+        self.assert_silent()
+
+        reply = self.phase("post", "ok", "--approved")
+        sent = self.sent(reply)
+        self.assertEqual(sent["commit_id"], self.head)
+        self.assertEqual([c["path"] for c in sent["comments"]], ["x.py"])
+        self.assertEqual(reply["moved"], ["a.py:3"])
+        self.assertIn("`a.py:3`\n\nabout a.py", sent["body"])
+        self.assertTrue(sent["body"].strip().endswith("Coverage: 2 reviewers ran"))
+        self.assert_silent()
+
+        self.land(reply)
+        # A second approval must not post the review twice.
+        self.assertIn("already on", self.phase("post", "again", "--approved")["reason"])
+        reply = self.phase("close", "ok")
+        self.assertEqual(reply["review_url"], self.REVIEW_URL)
+        self.assertEqual((self.posted(), len(self.stamps())), ([], 1))
+        self.assertEqual(self.saved(self.run_id)["outcome"], "completed")
+        self.assertEqual(self.phase("close", "ok"), reply)
+        self.assertEqual(len(self.stamps()), 1)
+
+    def test_the_owner_can_change_the_verdict_and_must_name_a_comment(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        proc = self.drive("post", "--run", self.run_id, "--event", "APPROVE")
+        self.assertEqual(proc.returncode, 2)
+        reply = self.phase("post", "ok", "--approved", "--event", "REQUEST_CHANGES")
+        self.assertEqual(self.sent(reply)["event"], "REQUEST_CHANGES")
+        comment = ("--approved", "--event", "COMMENT")
+        self.phase("post", "again", *comment)
+        reply = self.phase("post", "ok", *comment, "--comment-requested-by-user")
+        self.assertEqual(self.sent(reply)["event"], "COMMENT")
+
+    def test_new_text_needs_a_new_approval(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.phase("post", "ok", "--approved")
+        reply = self.phase("post", "ask", *self.review(body="Other words."))
+        self.assertIn("Other words.", Path(reply["review"]).read_text())
+        self.phase("close", "again")
+
+    def test_a_declined_review_ends_the_round_with_nothing_on_the_pr(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        reply = self.phase("close", "ok", "--declined")
+        self.assertEqual(reply["written"], {})
+        self.assert_silent()
+        self.assertEqual(self.saved(self.run_id)["outcome"], "declined")
+
+    def test_a_review_that_landed_cannot_be_declined(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.land(self.phase("post", "ok", "--approved"))
+        self.assertIn(
+            "already on", self.phase("close", "again", "--declined")["reason"]
+        )
+
+    def test_only_this_rounds_review_counts(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        reply = self.phase("post", "ok", "--approved")
+        self.assertEqual(reply["event"], "APPROVE")
+        for changes in (
+            {"commit_id": "c" * 40},
+            {"body": "x"},
+            {"state": "PENDING"},
+            {"state": "CHANGES_REQUESTED"},
+        ):
+            with self.subTest(changes=changes):
+                self.land(reply, **changes)
+                self.assertIn("not on the PR", self.phase("close", "again")["reason"])
+        self.assertEqual(self.stamps(), [])
+        self.land(reply, state="DISMISSED")
+        self.assertIn("stamp", self.phase("close", "ok")["written"])
+
+    def test_the_same_words_from_an_earlier_review_do_not_count(self):
+        self.graded()
+        argv = self.review()
+        self.phase("post", "ask", *argv)
+        self.land(self.phase("post", "ok", "--approved"))
+        self.phase("close", "ok")
+        # The next round on this head says the same, and its own post never lands.
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.phase("post", "ok", "--approved")
+        self.assertIn("not on the PR", self.phase("close", "again")["reason"])
+
+    def test_a_retry_keeps_what_was_asked_for(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        flip = ("--approved", "--event", "REQUEST_CHANGES")
+        self.world(reviews=None)
+        reply = self.phase("post", "again", *flip)
+        self.assertIn(" ".join(flip), reply["next"])
+        shown = self.phase("post", "ask")
+        self.assertEqual(shown["event"], "APPROVE")
+        self.assertEqual(
+            json.loads(Path(shown["review"]).read_text())["event"], "APPROVE"
+        )
+        self.world(reviews=[])
+        self.assertEqual(self.phase("post", "ok", *flip)["event"], flip[-1])
+        self.world(reviews=None)
+        for phase, argv in (("post", self.review()), ("close", ("--declined",))):
+            with self.subTest(phase=phase):
+                reply = self.phase(phase, "again", *argv)
+                self.assertIn(" ".join(argv), reply["next"])
+
+    def test_a_pr_that_moved_gets_no_review(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.world(views=[{**self.view, "headRefOid": "c" * 40}])
+        self.assertIn("head-moved", self.phase("post", "stop", "--approved")["reason"])
+        self.assert_silent()
+
+    def test_a_pr_that_moves_after_the_review_is_not_stamped(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.land(self.phase("post", "ok", "--approved"))
+        self.world(views=[{**self.view, "headRefOid": "c" * 40}])
+        reply = self.phase("close", "ok")
+        self.assertIn("head-moved", reply["unstamped"])
+        self.assertEqual(reply["review_url"], self.REVIEW_URL)
+        self.assertEqual(self.stamps(), [])
+
+    def test_a_stamp_that_failed_is_written_by_a_second_close(self):
+        self.graded()
+        self.phase("post", "ask", *self.review())
+        self.land(self.phase("post", "ok", "--approved"))
+        self.world(fail_stamp=True)
+        self.assertIn("stamp", self.phase("close", "again")["failed"])
+        self.world(fail_stamp=False)
+        self.assertIn("stamp", self.phase("close", "ok")["written"])
+
+    def test_an_unattended_round_gets_the_command_at_once(self):
+        self.ARGUMENTS = ("--post", "--non-interactive")
+        self.graded()
+        self.sent(self.phase("post", "ok", *self.review()))
+        self.assert_silent()
+
+    def test_a_review_that_does_not_fit_the_round_is_refused(self):
+        self.graded()
+        for changes, word in (
+            ({"high": "fixed"}, "`posted` or `dropped`"),
+            ({"high": "dropped"}, "no finding is marked"),
+            ({"coverage": " "}, "`coverage`"),
+            ({"comments": [("x.py", 0)]}, "`comments`"),
+            ({"extra": 1}, "extra"),
+        ):
+            with self.subTest(word=word):
+                argv = self.review(**changes)
+                self.assertIn(word, self.phase("post", "again", *argv)["reason"])
+        reply = self.phase("close", "again", *self.review())
+        self.assertIn("go to `post`", reply["reason"])
+
+    def test_other_rounds_have_no_post(self):
+        self.ARGUMENTS = ("--github-actions",)
+        self.view["author"] = {"login": "app/github-actions", "is_bot": True}
+        self.world(views=[self.view])
+        self.graded()
+        self.assertIn("no `post`", self.phase("post", "again")["reason"])
+
+
+class ElsewherePostTests(PostCase):
+    """A --post round started where the PR's repository is not checked out."""
+
+    absent: "tuple[str, ...]" = ()
+
+    def collect(self, result, *argv, **options):
+        return super().collect(result, *argv, *self.absent, **options)
+
+    def finish(self):
+        self.graded()
+        self.assertNotIn("files", self.prepared)
+        packet = self.folder / f"reconciler-input.{self.run_id}.md"
+        for told in (self.prepared["next"], packet.read_text()):
+            self.assertIn("from the diff alone", told)
+        self.phase("post", "ask", *self.review())
+        self.land(self.phase("post", "ok", "--approved"))
+        self.phase("close", "ok")
+
+    def test_a_checkout_of_another_repo(self):
+        self.ARGUMENTS = ("--post", URL)
+        self.git("remote", "set-url", "origin", "https://github.com/else/where.git")
+        self.finish()
+
+    def test_no_checkout_at_all(self):
+        self.ARGUMENTS = ("--post", URL)
+        self.repo = self.home / "nowhere"
+        self.check("preflight-cwd", "", 2)
+        self.config = self.repo / "dev_docs/co-review/.co-review.yml"
+        self.config.parent.mkdir(parents=True)
+        # Nothing there names the reviewers, so the round takes the defaults.
+        self.absent = ("--failed", "copilot=absent")
+        self.finish()
 
 
 class NextByPrTests(RoundCase):

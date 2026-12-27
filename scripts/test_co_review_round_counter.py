@@ -163,6 +163,22 @@ class CounterTest(unittest.TestCase):
         self.assertEqual(summary["commands_per_round"]["median"], 10)
         self.assertEqual(summary["rounds"]["completed"], 1)
 
+    def test_a_post_round_counts_the_review_it_posts(self) -> None:
+        driver = "python3 /p/scripts/co-review-round.py"
+        reply = f'{{"result": "ok", "run_id": "{ONE}"}}'
+        before = ("prepare", "launch", "collect", "record", "fix-check", "post", "post")
+        steps = [ok(f"{driver} {name} --run {ONE}", reply) for name in before]
+        # A round that is lost before `close` keeps both `post` calls.
+        self.write("a", steps)
+        self.assertEqual(self.summary()["commands_per_round"]["median"], 7)
+        steps.append(
+            ok(
+                "gh api repos/o/r/pulls/7/reviews --method POST --input /h/.claude/co-review-input/review.x.json"
+            )
+        )
+        self.write("a", [*steps, ok(f"{driver} close --run {ONE}", reply)])
+        self.assertEqual(self.summary()["commands_per_round"]["median"], 9)
+
     def test_a_round_found_by_its_pr_keeps_the_command_that_found_it(self) -> None:
         reply = f'{{"result": "ok", "run_id": "{ONE}"}}'
         driver = "python3 /p/scripts/co-review-round.py"
