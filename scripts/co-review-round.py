@@ -121,6 +121,8 @@ collect
               you stopped waiting and cancelled it. Its output is not read.
   --failed <reviewer>[=<reason>]
               it ended, or never began, and left no review to read.
+  --stopped <reviewer>
+              Codex no longer shows this sub-agent as running, but its turn never ended.
   --actual-model <reviewer>=<model>
               the model the host says ran.
 
@@ -139,6 +141,7 @@ record
   Once the ledger write has been tried, the grades cannot change.
   --child, --attempt
               as for `save-reply`.
+  --stopped   as for `collect`, for the reconciler.
   --model     the model the host says ran. It is used only when the child's own
               transcript names none, as on T3. Give it on the first call: once the
               ledger write has been tried, it is ignored.
@@ -227,15 +230,24 @@ save-reply
   Works for any run the recorder knows, whether or not `prepare` started it.
   `collect` does the same for the reviewers that `launch` gave out, and `record`
   for the reconciler that `collect` gave out.
-  --child    the ID the host gave the child: a Claude sub-agent's agent ID, or a
-             T3 child thread's ID.
+  --child    the ID the host gave the child: a Claude sub-agent's agent ID, a T3
+             child thread's ID, or the path Codex's `spawn_agent` returned.
   --attempt  which launch of that child this is, from 1.
+  --stopped  as for `record`.
+  --asked    this Codex child has already been asked to send its message again, so
+             another refusal gives its next attempt.
   The child's launch prompt must hold its marker, alone on a line:
       co-review-child: run=<run id> reviewer=<name> attempt=<n>
       co-review-child: run=<run id> role=reconciler attempt=<n>
   It is how a swapped or stale child ID is caught. `again` means nothing was
   saved: the marker is missing, the child has not finished, or the reconciler's
   reply fails co_review_verdicts.py against the run's saved labels.
+  Codex saves a sub-agent's launch prompt encrypted. That child is known by its lead's
+  session and by its task name, which holds a digest of the marker, and it must start its
+  final message with the marker, which is not saved. `launch` and `collect` give a Codex
+  lead the name and the prompt. When a refusal cannot be settled with the same child,
+  `collect` and `record` give it one more attempt, which their answer holds as
+  `relaunch`. After a second such refusal, it has failed.
 
 State is <record dir>/<run id>.inputs/round.json, beside the recorder's own
 files, and holds only what they do not. The PR details, the diff and the resolved
@@ -266,7 +278,7 @@ import string
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import (
     Any,
@@ -1411,12 +1423,28 @@ def next_step(args: argparse.Namespace) -> NoReturn:
 # --- save-reply -------------------------------------------------------------
 
 MARKER = "co-review-child:"
-CHILD_ID = re.compile(r"\w[\w:%.-]*")
+# A Codex sub-agent's ID is a path, such as /root/reconciler.
+CHILD_ID = re.compile(r"\w[\w:%.-]*|(/\w+)+")
 
 
 def refuse(reason: str, step: str) -> NoReturn:
     """Save nothing. Every refusal here is one the agent can act on."""
     again(reason, f"Nothing was saved. {step}")
+
+
+class Unbound(Exception):
+    """A Codex sub-agent whose reply cannot be taken. `step` says what can be done:
+
+    wait      its turn has not ended
+    ask       only its marker line is missing
+    id        another child is the one to name
+    host      this command cannot see the lead's children
+    relaunch  nothing, for this attempt
+    """
+
+    def __init__(self, reason: str, step: str = "relaunch") -> None:
+        super().__init__(reason)
+        self.reason, self.step = reason, step
 
 
 class Reply(NamedTuple):
@@ -1518,7 +1546,12 @@ def t3_reply(child: str) -> Reply:
     if code != 0:
         refuse(
             f"could not read T3 thread {child}: {last_line(err) or f'exit {code}'}",
-            "Check the thread ID, and run this outside the sandbox.",
+            "Check the thread ID, and run this outside the sandbox."
+            + (
+                " A Codex sub-agent's ID is the path that `spawn_agent` returned."
+                if codex_lead()
+                else ""
+            ),
         )
     try:
         shown = json.loads(out)
@@ -1548,7 +1581,272 @@ def t3_reply(child: str) -> Reply:
         )
 
 
-def checked_verdicts(run_id: str, reply: str) -> str:
+def codex_lead() -> Optional[List[str]]:
+    """The Codex session and thread that run this command. Codex sets both."""
+    lead = [os.environ.get(f"CODEX_{key}_ID", "") for key in ("SESSION", "THREAD")]
+    return lead if all(lead) else None
+
+
+def marker_line(run_id: str, reviewer: Optional[str], attempt: int) -> str:
+    who = f"reviewer={reviewer}" if reviewer else "role=reconciler"
+    return f"{MARKER} run={run_id} {who} attempt={attempt}"
+
+
+def task_name(run_id: str, reviewer: Optional[str], attempt: int) -> str:
+    """The name a Codex sub-agent must have, in the characters Codex allows."""
+    marker = marker_line(run_id, reviewer, attempt)
+    who = re.sub(r"[^a-z0-9_]", "_", (reviewer or "reconciler").lower())
+    return f"{who}_{attempt}_{hashlib.sha256(marker.encode()).hexdigest()[:12]}"
+
+
+def codex_children(run_id: str, lead: List[str]) -> List[Tuple[Path, Dict[str, Any]]]:
+    """The session file and first line of each sub-agent this lead has started."""
+    home = os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+    folder = Path(home) / "sessions"
+    if not folder.is_dir():
+        raise Unbound(f"there is no folder {folder}", "host")
+    # Filed by local date, so a day early. An older file cannot be of this round.
+    began = datetime.strptime(run_id[:10], "%Y-%m-%d") - timedelta(days=1)
+    children = []
+    for path in folder.glob("*/*/*/rollout-*.jsonl"):
+        if "-".join(path.parts[-4:-1]) < began.strftime("%Y-%m-%d"):
+            continue
+        with contextlib.suppress(OSError, ValueError, KeyError, AttributeError):
+            with path.open(errors="replace") as handle:
+                row = json.loads(handle.readline())
+            meta = row["payload"] if row.get("type") == "session_meta" else {}
+            if [meta.get("session_id"), meta.get("parent_thread_id")] == lead:
+                children.append((path, meta))
+    return children
+
+
+def codex_reply(
+    run_id: str, child: str, reviewer: Optional[str], attempt: int, stopped: bool
+) -> Reply:
+    """A Codex sub-agent's reply. Its launch prompt is saved encrypted, so the child is
+    known by its lead and its name, and `copy_reply` checks the marker it repeats."""
+    lead = codex_lead()
+    if not lead:
+        raise Unbound("CODEX_SESSION_ID and CODEX_THREAD_ID are not both set", "host")
+    if not child.startswith("/"):
+        raise Unbound(f"{child} is not the path that `spawn_agent` returned", "id")
+    children = codex_children(run_id, lead)
+    names = [str(meta.get("agent_path")) for _, meta in children]
+    expected = task_name(run_id, reviewer, attempt)
+    given = child.rpartition("/")[2]
+    started = any(name.endswith(f"/{expected}") for name in names)
+    if given != expected:
+        earlier = [task_name(run_id, reviewer, n) for n in range(1, attempt)]
+        raise Unbound(
+            f"{child} is not named {expected}",
+            "id" if started or given in earlier else "relaunch",
+        )
+    found = [pair for pair, name in zip(children, names) if name == child]
+    if not found and started:
+        raise Unbound(f"{child} is not the whole path of the child it names", "id")
+    if len(found) != 1:
+        raise Unbound(f"this Codex session has {len(found)} files for {child}")
+    path, meta = found[0]
+    if meta.get("forked_from_id"):
+        raise Unbound("the child was given this conversation, so it is not independent")
+    turn: Dict[str, Any] = {}
+    began = model = None
+    for line in path.read_text(errors="replace").splitlines():
+        # The last line can be half written while the child still runs.
+        with contextlib.suppress(ValueError, AttributeError):
+            row = json.loads(line)
+            said = row.get("payload") or {}
+            if row.get("type") == "turn_context":
+                model = said.get("model") or model
+            elif row.get("type") != "event_msg":
+                continue
+            elif said.get("type") == "task_started":
+                turn = said
+                began = began or said.get("started_at")
+            elif said.get("turn_id") == turn.get("turn_id") and said.get("type") in (
+                "task_complete",
+                "turn_aborted",
+            ):
+                turn = said
+    if turn.get("type") == "turn_aborted":
+        raise Unbound("the child was stopped before its turn ended")
+    if turn.get("type") != "task_complete":
+        if stopped:
+            raise Unbound("the child stopped before its turn ended")
+        raise Unbound("the child has not finished", "wait")
+    if not str(turn.get("last_agent_message") or "").strip():
+        raise Unbound("the child ended without a reply")
+    return Reply(
+        None, turn["last_agent_message"], began, turn.get("completed_at"), model
+    )
+
+
+def unbound_step(
+    run_id: str,
+    reviewer: Optional[str],
+    attempt: int,
+    step: str,
+    by_hand: bool = False,
+) -> str:
+    """What the lead does next, for a refusal that needs no other launch. `by_hand` is
+    `save-reply`, which names its one child in other flags."""
+    if step == "ask":
+        # It must not quote the marker, or say whose it is: a child with another's
+        # prompt could then copy it.
+        return (
+            'Ask the same child, with `followup_task`, exactly this: "Send your whole '
+            "final message again, starting with the marker line from your own launch "
+            'prompt." When it has finished, run the same command again'
+            + (", with `--asked` added." if by_hand else ".")
+        )
+    if step == "wait":
+        flag = f"--stopped {reviewer}" if reviewer and not by_hand else "--stopped"
+        return (
+            "Wait for it with `wait_agent`, then run the same command again. If "
+            f"`list_agents` does not show it as running, add: {flag}"
+        )
+    if step == "id":
+        return (
+            "Give the whole path that `spawn_agent` returned for the child named "
+            f"{task_name(run_id, reviewer, attempt)}. If it has not been started, "
+            "start it first."
+        )
+    return (
+        "Run this from the Codex session that started the child. If this is that "
+        "session, its children cannot be read, and "
+        + (
+            "the review has failed"
+            + ("." if by_hand else f": give --failed {reviewer}=unreadable.")
+            if reviewer
+            else "the review is incomplete: end the round as step 8 of SKILL.md says."
+        )
+    )
+
+
+def as_native(
+    run_id: str, spec: Dict[str, Any], reviewer: Optional[str], attempt: int
+) -> Dict[str, Any]:
+    """A child's launch, as a Codex lead starts it with `spawn_agent`."""
+    marker = marker_line(run_id, reviewer, attempt)
+    task = spec["prompt"].partition(f"\n\n{MARKER}")[0]
+    native = {
+        **spec,
+        "attempt": attempt,
+        "task_name": task_name(run_id, reviewer, attempt),
+        "fork_turns": "none",
+        "prompt": f"{task}\n\n{marker}\n\nThe line above is your marker line. Start "
+        "your final message with it, unchanged and on a line of its own. All that is "
+        "asked for above comes after it.",
+        "binding": {**spec.get("binding", {}), "lead": codex_lead()},
+    }
+    # An agent type is Claude Code's.
+    native.pop("subagent_type", None)
+    if "record" in spec:
+        argv = ("record", "--run", run_id, "--child", "ID", "--attempt", str(attempt))
+        native["record"] = command(*argv)
+    return native
+
+
+def shown(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """A launch without what only the driver uses."""
+    return {key: value for key, value in spec.items() if key != "binding"}
+
+
+SPAWN = (
+    "Start each child that has a `task_name` with `spawn_agent`. Give it `task_name`, "
+    "`fork_turns`, its `model` if it has one, and `prompt` unchanged as the message. Its "
+    "ID is the path that `spawn_agent` returns."
+)
+
+
+def saved_child(state: Dict[str, Any], reviewer: Optional[str]) -> Dict[str, Any]:
+    """The launch in force for a reviewer, or for the reconciler."""
+    if reviewer:
+        found: Dict[str, Any] = state["launch"]["entries"][reviewer]
+    else:
+        found = state["phases"]["collect"]["answer"]["reconciler"]
+    return found
+
+
+def launch_next(
+    run_id: str, state: Dict[str, Any], reviewer: Optional[str]
+) -> Dict[str, Any]:
+    """Replace a child's launch with its next attempt. The caller saves `state`."""
+    old = saved_child(state, reviewer)
+    spec = as_native(run_id, old, reviewer, old["attempt"] + 1)
+    if reviewer:
+        state["launch"]["entries"][reviewer] = spec
+        state["launch"]["attempts"][reviewer] = spec["attempt"]
+        # Either file would say that this attempt has started.
+        for key in ("stamps", "output"):
+            Path(spec[key]).unlink(missing_ok=True)
+    else:
+        state["phases"]["collect"]["answer"]["reconciler"] = spec
+    return spec
+
+
+def take_over(run_id: str, reviewer_names: Optional[List[str]]) -> Dict[str, Any]:
+    """The round's state, once a new Codex session can go on with it. The children that
+    another session started cannot be read here, so each gets its next attempt."""
+    lead = codex_lead()
+    with round_lock(run_id) as path:
+        state: Dict[str, Any] = record.read_json(path)
+        if not lead:
+            return state
+        for name in [None] if reviewer_names is None else reviewer_names:
+            spec = saved_child(state, name)
+            if spec.get("binding", {}).get("lead") == lead:
+                continue
+            if name and not spec.get("task_name"):
+                continue
+            if name and unstarted(run_id, spec):
+                spec["binding"]["lead"] = lead
+            else:
+                launch_next(run_id, state, name)
+        record.write_json(path, state)
+    return state
+
+
+def after_refusal(run_id: str, reviewer: Optional[str], refusal: Unbound) -> str:
+    """Give the lead its next step, or return why the child has failed for good."""
+    lead = codex_lead()
+    with round_lock(run_id) as path:
+        state = record.read_json(path)
+        spec = saved_child(state, reviewer)
+        attempt, step = spec["attempt"], refusal.step
+        binding = spec.setdefault("binding", {})
+        if step == "ask" and binding.get("asked") == attempt:
+            step = "relaunch"
+        if step != "relaunch":
+            if step == "ask":
+                binding["asked"] = attempt
+                record.write_json(path, state)
+            refuse(refusal.reason, unbound_step(run_id, reviewer, attempt, step))
+        # Another session's child was never refused for what it did.
+        if binding.get("lead") in (None, lead):
+            if binding.get("relaunched"):
+                return refusal.reason
+            binding["relaunched"] = True
+        spec = launch_next(run_id, state, reviewer)
+        record.write_json(path, state)
+    then = (
+        "Run its `stamp_first` before that. When it has finished, give its ID as "
+        "--finished."
+        if reviewer
+        else "When it has finished, run its `record` command."
+    )
+    raise Done(
+        "again",
+        reason=refusal.reason,
+        relaunch=shown(spec),
+        next=f"Nothing was saved. Start the child in `relaunch`. {SPAWN} {then}",
+    )
+
+
+AGAIN_MARKED = ", under the marker line from its own launch prompt"
+
+
+def checked_verdicts(run_id: str, reply: str, native: bool = False) -> str:
     """The reconciler's array, once co_review_verdicts.py accepts it."""
     # Some models fence the array. Nothing else around it is dropped.
     fenced = re.fullmatch(r"```(?:json)?\n(.*)\n```", reply.strip(), re.DOTALL)
@@ -1565,17 +1863,28 @@ def checked_verdicts(run_id: str, reply: str) -> str:
     except ValueError as exc:
         refuse(
             f"the reconciler's reply is not valid: {exc}",
-            "Ask the same child to correct its output and return the whole array, "
-            "then run this again. If that fails too, the review is incomplete: end "
+            "Ask the same child to correct its output and return the whole array"
+            + (AGAIN_MARKED if native else "")
+            + ", then run this again. If that fails too, the review is incomplete: end "
             "the round as step 8 of SKILL.md says.",
         )
     return array
 
 
+def on_t3(child: str) -> bool:
+    """T3's thread IDs hold a colon or are UUIDs. A sub-agent's ID is neither."""
+    return ":" in child or child.count("-") == 4
+
+
 def copy_reply(
-    run_id: str, child: str, attempt: int, reviewer: Optional[str]
+    run_id: str,
+    child: str,
+    attempt: int,
+    reviewer: Optional[str],
+    stopped: bool = False,
 ) -> Tuple[str, Reply]:
-    """Save a finished child's reply: the reconciler's, when no reviewer is named."""
+    """Save a finished child's reply: the reconciler's, when no reviewer is named.
+    Raises `Unbound` for a Codex sub-agent's that cannot be taken."""
     meta = record.load_meta(record.state_dir(record.DEFAULT_DIR, run_id), run_id)
     plan = meta.get("reviewer_plan")
     if reviewer and plan is not None and reviewer not in plan:
@@ -1583,11 +1892,12 @@ def copy_reply(
             f"{reviewer} is not in the run's saved reviewer plan",
             "Check the reviewer's name.",
         )
-    who = f"reviewer={reviewer}" if reviewer else "role=reconciler"
-    marker = f"{MARKER} run={run_id} {who} attempt={attempt}"
-    # T3's thread IDs hold a colon or are UUIDs. A sub-agent's ID is neither.
-    on_t3 = ":" in child or child.count("-") == 4
-    reply = (t3_reply if on_t3 else claude_reply)(child)
+    marker = marker_line(run_id, reviewer, attempt)
+    native = child.startswith("/") or bool(codex_lead() and not on_t3(child))
+    if native:
+        reply = codex_reply(run_id, child, reviewer, attempt, stopped)
+    else:
+        reply = (t3_reply if on_t3(child) else claude_reply)(child)
     lines = [line.strip() for line in (reply.prompt or "").splitlines()]
     found = [line for line in lines if line.startswith(MARKER)]
     # No prompt at all is a child that has barely started, refused below.
@@ -1599,6 +1909,16 @@ def copy_reply(
             "its marker has to be launched again with it.",
         )
     said = reply.text
+    first, _, rest = (said or "").lstrip().partition("\n")
+    if first.strip() == marker:
+        # Any child can have been given the prompt that asks for this line.
+        said = rest
+    elif native and first.startswith(MARKER):
+        raise Unbound(f"the child had another prompt. It answers for `{first.strip()}`")
+    elif native:
+        raise Unbound("the child's reply does not start with its marker line", "ask")
+    if native and not (said or "").strip():
+        raise Unbound("the child's reply holds nothing but its marker line")
     if not said or not said.strip():
         refuse(
             "the child has not finished, or it ended without a reply",
@@ -1616,21 +1936,37 @@ def copy_reply(
             refuse(
                 "the child's last message holds a verdict and no findings",
                 "Ask the same child to return every finding and the verdict in "
-                "one final message, then run this again. If that fails too, it "
-                "failed.",
+                "one final message"
+                + (AGAIN_MARKED if native else "")
+                + ", then run this again. If that fails too, it failed.",
             )
         name = f"{reviewer}.{run_id}.out"
     else:
-        said = checked_verdicts(run_id, said)
+        said = checked_verdicts(run_id, said, native)
         name = f"reconciler.{run_id}.json"
     return replace_private(name, (said.rstrip("\n") + "\n").encode()), reply
 
 
 def save_reply(args: argparse.Namespace) -> NoReturn:
     try:
-        path, _ = copy_reply(args.run, args.child, args.attempt, args.reviewer)
+        path, _ = copy_reply(
+            args.run, args.child, args.attempt, args.reviewer, args.stopped
+        )
     except record.InputError as exc:
         stop(str(exc), "Check the run ID, or the file it names.")
+    except Unbound as exc:
+        # Nothing is remembered here, so the lead counts its own launches.
+        whose = (args.run, args.reviewer)
+        if exc.step == "relaunch" or (exc.step == "ask" and args.asked):
+            step = (
+                "Launch the child again as its next attempt, with task name "
+                f"{task_name(*whose, args.attempt + 1)}, `fork_turns` `none`, and this "
+                "line in its prompt, which must ask for the same line first in its "
+                f"final message: {marker_line(*whose, args.attempt + 1)}."
+            )
+        else:
+            step = unbound_step(*whose, args.attempt, exc.step, by_hand=True)
+        refuse(exc.reason, f"{step}{'' if step.endswith('.') else '.'}")
     raise Done(
         "ok",
         run_id=args.run,
@@ -1783,6 +2119,15 @@ def launch_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
             "`collect` has finished, so every launch is settled",
             f"For the reconciler's input, run: {collect_line(run_id)}",
         )
+    state = take_over(
+        run_id,
+        [
+            name
+            for name, entry in state.get("launch", {}).get("entries", {}).items()
+            if entry["how"] != "skipped"
+            and name not in state.get("collect", {}).get("results", {})
+        ],
+    )
     plan = state.get("launch") or {
         "facts": {},
         "entries": {},
@@ -2117,6 +2462,11 @@ def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -
     todo = [r for r in todo if r["name"] not in entries]
     if not todo:
         return
+    if codex_lead() and any(r["name"] == "book" for r in todo):
+        entries["book"] = skipped("book", "agent type unavailable")
+        todo = [r for r in todo if r["name"] != "book"]
+        if not todo:
+            return
     names = [r["name"] for r in todo]
     if (
         "book" in names
@@ -2398,8 +2748,7 @@ def child_entry(
         "attempt": attempt,
         "stamp_first": f"date +%s > {spelled(files['stamps'])}",
         "prompt": f"{task}\n\nPut every finding and the verdict in one final message: "
-        "only your last message is read.\n\n"
-        f"{MARKER} run={run_id} reviewer={name} attempt={attempt}",
+        f"only your last message is read.\n\n{marker_line(run_id, name, attempt)}",
         **files,
         "if_refused": launch_line(run_id, "--failed", f"{name}=STATUS"),
     }
@@ -2474,6 +2823,8 @@ def hosted_entry(
     entry["if_model_unavailable"] = launch_line(
         run_id, "--rejected", name, "--catalog", "FILE"
     )
+    if codex_lead() and route != "t3":
+        return as_native(run_id, entry, name, entry["attempt"])
     return entry
 
 
@@ -2572,13 +2923,13 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
         if entry["how"] == "skipped":
             skips.append({"reviewer": name, "reason": entry["reason"]})
         elif unstarted(run_id, entry):
-            launches.append(entry)
+            launches.append(shown(entry))
         else:
             # No line to run again: a second copy would review and bill twice.
             hidden = ("command", "prompt", "stamp_first")
             launches.append(
                 {
-                    **{k: v for k, v in entry.items() if k not in hidden},
+                    **{k: v for k, v in shown(entry).items() if k not in hidden},
                     "started": True,
                     "next": "It has started. Join its background task, and do not launch "
                     "it again."
@@ -2611,6 +2962,11 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
             "step 5 of SKILL.md says. Then go to step 6, and write your own review."
             if new
             else "Go to step 6 of SKILL.md, and write your own review."
+        )
+        + (
+            f" {SPAWN}"
+            if any("task_name" in e and "started" not in e for e in launches)
+            else ""
         )
         + (f" {where}" if where else "")
         + " Step 8 fills in and runs `collect`.",
@@ -2651,7 +3007,9 @@ def collect_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         again("`launch` has not finished", f"Run it first: {launch_line(run_id)}")
     kept = learn_outcomes(args, state)
     if "collect" in state["phases"]:
-        raise Done(**state["phases"]["collect"]["answer"])
+        if not state.get("record", {}).get("graded"):
+            state = take_over(run_id, None)
+        raise shown_answer(state["phases"]["collect"]["answer"])
     save_collect(run_id, kept)
     settle_launched(run_id, state, kept)
     record_own(run_id, meta, kept)
@@ -2670,7 +3028,11 @@ def collect_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         raise record.InputError(f"the results are incomplete: {last_line(err)}")
     answer = hand_to_reconciler(run_id, state, kept, sources, json.loads(out))
     save_collect(run_id, kept, answer)
-    raise answer
+    raise shown_answer(answer.answer)
+
+
+def shown_answer(answer: Dict[str, Any]) -> Done:
+    return Done(**{**answer, "reconciler": shown(answer["reconciler"])})
 
 
 def save_collect(
@@ -2707,6 +3069,7 @@ def learn_outcomes(args: argparse.Namespace, state: Dict[str, Any]) -> Dict[str,
     given += [(n, {"kind": "finished", "child": child}) for n, child in args.finished]
     given += [(n, {"kind": "failed", "reason": reason}) for n, reason in args.failed]
     given += [(n, {"kind": "timed-out"}) for n in args.timed_out]
+    given += [(n, {"kind": "finished", "stopped": True}) for n in args.stopped]
     for name in [name for name, _ in [*given, *args.actual_model]]:
         if name not in launched:
             again(
@@ -2765,7 +3128,8 @@ def recorder(*argv: str) -> None:
 def settle_launched(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) -> None:
     """Record every launched reviewer whose outcome is known, then ask for the rest."""
     facts, results = kept["facts"], kept["results"]
-    outstanding = {}
+    outstanding: Dict[str, str] = {}
+    relaunch = []
     for name, entry in state["launch"]["entries"].items():
         if entry["how"] == "skipped":
             continue
@@ -2781,6 +3145,15 @@ def settle_launched(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) ->
         except Done as done:
             # One reviewer that is not ready does not hold up the others.
             outstanding[name] = f"{done.answer['reason']}. {done.answer['next']}"
+            if "relaunch" in done.answer:
+                relaunch.append(done.answer["relaunch"])
+                # That answer was about the child this one replaces.
+                del facts["outcomes"][name]
+                facts["models"].pop(name, None)
+                save_collect(run_id, kept)
+            elif outcome.pop("stopped", None):
+                # It was said of this turn, and the child may be asked for another.
+                save_collect(run_id, kept)
             continue
         if row["disposition"] == "ran" and said[1]:
             row["model"] = said[1]
@@ -2805,6 +3178,7 @@ def settle_launched(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) ->
             "again",
             reason=f"still outstanding: {', '.join(outstanding)}",
             outstanding=outstanding,
+            **({"relaunch": relaunch} if relaunch else {}),
             next=f"{' '.join(steps)} Then run: {collect_line(run_id, *extra)}",
         )
 
@@ -2828,7 +3202,15 @@ def settle(
         return {"disposition": outcome["kind"], "reason": reason}
     model = entry.get("model") if cli else None
     if outcome.get("child") and not cli:
-        _, reply = copy_reply(run_id, outcome["child"], entry["attempt"], name)
+        stopped = bool(outcome.get("stopped"))
+        try:
+            _, reply = copy_reply(
+                run_id, outcome["child"], entry["attempt"], name, stopped
+            )
+        except Unbound as exc:
+            reason = after_refusal(run_id, name, exc)
+            close_stamps(stamps, time.time())
+            return {"disposition": "failed", "reason": reason}
         model = reply.model
         if reply.began and not stamp_lines(stamps):
             stamps.write_text(f"{int(reply.began)}\n")
@@ -3104,27 +3486,30 @@ def hand_to_reconciler(
     if code != 0 and state["checkout"]:
         raise record.InputError(f"could not snapshot the tree: {last_line(err)}")
     rules = SCRIPTS.parent / "agents" / "co-review-reconciler.md"
+    reconciler = {
+        "subagent_type": "workflow-skills:co-review-reconciler",
+        "attempt": 1,
+        "prompt": f"Judge the findings in {packet}. Read all of it, and the diff it "
+        f"names. Follow the rules in {rules}. You are read-only: change no file, and "
+        "open nothing else in the packet's folder. "
+        + (
+            "The findings will be posted on someone else's PR, so word each "
+            "`recommended_fix` as a suggestion to its author. "
+            if pr["mode"] == "post"
+            else ""
+        )
+        + "Return only the whole JSON array, in one final message.\n\n"
+        + marker_line(run_id, None, 1),
+        "record": command("record", "--run", run_id, "--child", "ID"),
+    }
+    if codex_lead():
+        reconciler = as_native(run_id, reconciler, None, 1)
     rows = {**kept["results"], **({} if is_local(pr) else {BOT: kept["bot"]})}
     return Done(
         "ok",
         run_id=run_id,
         packet=packet,
-        reconciler={
-            "subagent_type": "workflow-skills:co-review-reconciler",
-            "prompt": f"Judge the findings in {packet}. Read all of it, and the diff it "
-            f"names. Follow the rules in {rules}. You are read-only: change no file, and "
-            "open nothing else in the packet's folder. "
-            + (
-                "The findings will be posted on someone else's PR, so word each "
-                "`recommended_fix` as a suggestion to its author. "
-                if pr["mode"] == "post"
-                else ""
-            )
-            + "Return only the whole JSON "
-            f"array, in one final message.\n\n{MARKER} run={run_id} role=reconciler "
-            "attempt=1",
-            "record": command("record", "--run", run_id, "--child", "ID"),
-        },
+        reconciler=reconciler,
         reviewers={
             name: {key: value for key, value in row.items() if key != "said"}
             for name, row in rows.items()
@@ -3142,7 +3527,9 @@ def hand_to_reconciler(
             if key in pr
         },
         next="Go on with step 8 of SKILL.md: start the child in `reconciler`, with its "
-        "`prompt` as it stands. When it has finished, run its `record` command.",
+        "`prompt` as it stands. "
+        + (f"{SPAWN} " if "task_name" in reconciler else "")
+        + "When it has finished, run its `record` command.",
     )
 
 
@@ -3171,6 +3558,9 @@ def record_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
                 f"Those stand. Run: {record_line(run_id, kept)}",
             )
     else:
+        if args.child.startswith("/"):
+            # Its name says which attempt it is, and the state says which is due.
+            args.attempt = saved_child(state, None)["attempt"]
         kept = grade(args)
         save_record(run_id, kept)
     pr = state["phases"]["prepare"]["answer"]
@@ -3206,7 +3596,13 @@ def tree_snapshot(run_id: str) -> str:
 def grade(args: argparse.Namespace) -> Dict[str, Any]:
     """Save the child's verdicts, and what is known of the child, with the run."""
     run = f"--run-id={args.run}"
-    path, reply = copy_reply(args.run, args.child, args.attempt, None)
+    try:
+        path, reply = copy_reply(args.run, args.child, args.attempt, None, args.stopped)
+    except Unbound as exc:
+        refuse(
+            after_refusal(args.run, None, exc),
+            "The review is incomplete: end the round as step 8 of SKILL.md says.",
+        )
     code, _, err = script("tree-drift-guard.sh", "verify", tree_snapshot(args.run))
     tree = {0: "unchanged", 1: "changed"}.get(code, f"unverified: {last_line(err)}")
     # Replaced, because the child may have been asked to correct its reply.
@@ -4528,6 +4924,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--started", type=int, metavar="EPOCH")
     p.add_argument("--ended", type=int, metavar="EPOCH")
     p.add_argument("--timed-out", action="append", default=[], metavar="REVIEWER")
+    p.add_argument("--stopped", action="append", default=[], metavar="REVIEWER")
     for flag, kind in (
         ("--finished", named),
         ("--failed", named),
@@ -4539,6 +4936,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--child", required=True, help="the reconciler's child ID")
     p.add_argument("--attempt", type=int, default=1)
     p.add_argument("--model", help="the model the host says ran")
+    p.add_argument("--stopped", action="store_true", help="Codex shows it stopped")
     p = phases.add_parser("fix-check", allow_abbrev=False)
     p.add_argument("--run", required=True)
     p.add_argument("--decisions", metavar="FILE", help="what you decided so far")
@@ -4572,6 +4970,8 @@ def parse(argv: List[str]) -> argparse.Namespace:
     who.add_argument("--reviewer", help="the hosted reviewer's config name")
     who.add_argument("--reconciler", action="store_true")
     p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--stopped", action="store_true", help="Codex shows it stopped")
+    p.add_argument("--asked", action="store_true", help="it was asked to send it again")
     args = parser.parse_args(own)
     if rest and args.phase != "prepare":
         parser.error(f"{args.phase} takes no /co-review arguments")
@@ -4603,8 +5003,10 @@ def parse(argv: List[str]) -> argparse.Namespace:
             parser.error("--started and --ended go together")
         if args.started is not None and args.ended < args.started:
             parser.error("--ended is before --started")
-        settled = [name for name, _ in args.finished + args.failed] + args.timed_out
-        if len(set(settled)) != len(settled):
+        # A stopped child can be named with its ID, so those two go together.
+        ended = [name for name, _ in args.failed] + args.timed_out
+        settled = [name for name, _ in args.finished] + ended
+        if len(set(settled)) != len(settled) or set(ended) & set(args.stopped):
             parser.error("give each reviewer one outcome")
     if args.phase == "abort" and not args.reason.strip():
         parser.error("--reason must say why")

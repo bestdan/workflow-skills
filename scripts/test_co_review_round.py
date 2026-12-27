@@ -8,7 +8,9 @@ sibling scripts answer from its COREVIEW_PREFLIGHT_DIR seam.
 """
 
 import fcntl
+import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -128,7 +130,7 @@ class RoundCase(unittest.TestCase):
         self.env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith(("GIT_", "WORKFLOW_SKILLS_"))
+            if not k.startswith(("GIT_", "WORKFLOW_SKILLS_", "CODEX_"))
         }
         self.env.update(
             HOME=str(self.home),
@@ -222,6 +224,48 @@ class RoundCase(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.strip()
+
+    # --- a Codex lead and its sub-agents ---
+
+    LEAD = "00000000-0000-7000-8000-00000000000a"
+
+    def codex(self, session=LEAD):
+        """Run what follows as a command of this Codex session."""
+        self.env.update(CODEX_SESSION_ID=session, CODEX_THREAD_ID=session)
+
+    def turn(self, *reply, number=1, end="task_complete"):
+        """One turn of a sub-agent's, as Codex saves it. No `end` is still running."""
+        about = {"turn_id": f"t{number}", "started_at": 1000 * number}
+        done = {**about, "type": end, "completed_at": 1000 * number + 60}
+        if reply:
+            done["last_agent_message"] = reply[0]
+        rows = [
+            ("event_msg", {"type": "task_started", **about}),
+            ("turn_context", {"turn_id": f"t{number}", "model": "gpt-x"}),
+        ]
+        return rows + ([("event_msg", done)] if end else [])
+
+    def native(self, name, *turns, day="2026/12/27", file="1", **meta):
+        """Save a sub-agent's session file, and return its ID."""
+        lead = self.env.get("CODEX_SESSION_ID", self.LEAD)
+        path = self.home / f".codex/sessions/{day}/rollout-{name}-{file}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        child = f"/root/{name}"
+        about = {"session_id": lead, "parent_thread_id": lead, "agent_path": child}
+        rows = [("session_meta", {**about, **meta}), *itertools.chain(*turns)]
+        lines = [json.dumps({"type": kind, "payload": row}) for kind, row in rows]
+        # The last line of a live file can be half written.
+        path.write_text("\n".join(lines) + '\n{"type": "event')
+        return child
+
+    def marker_in(self, spec):
+        """The marker line a launch asks for, whose digest its name must hold."""
+        (marker,) = re.findall(r"^co-review-child: .*$", spec["prompt"], re.M)
+        digest = hashlib.sha256(marker.encode()).hexdigest()[:12]
+        self.assertTrue(spec["task_name"].endswith(f"_{spec['attempt']}_{digest}"))
+        self.assertEqual(spec["fork_turns"], "none")
+        self.assertNotIn("binding", spec)
+        return marker
 
     # --- running the driver ---
 
@@ -927,6 +971,45 @@ class HostLaunchTests(LaunchCase):
         self.launch("again", "--failed", "codex")
         self.assertEqual(self.recorded()[1]["agy"], "skipped")
 
+    def test_a_codex_lead_gets_what_spawn_agent_needs(self):
+        self.codex()
+        self.start(["codex", "book"])
+        argv = ("--route", "codex", "--no-catalog")
+        found, skips = self.launches(*argv)
+        self.assertEqual(skips, {"book": "agent type unavailable"})
+        marker = self.marker_in(found["codex"])
+        self.assertEqual(
+            marker, f"co-review-child: run={self.run_id} reviewer=codex attempt=1"
+        )
+        self.assertIn("spawn_agent", self.launch("ok")["next"])
+        # Another session cannot read what this one started. What nobody started keeps
+        # its attempt.
+        self.codex("another-lead")
+        self.assertEqual(self.launches()[0]["codex"]["attempt"], 1)
+        self.stamp(found["codex"])
+        self.assertTrue(self.launches()[0]["codex"]["started"])
+        self.codex()
+        entry = self.launches()[0]["codex"]
+        self.assertEqual(entry["attempt"], 2)
+        self.marker_in(entry)
+
+    def test_a_started_codex_child_is_not_explained_again(self):
+        self.codex()
+        custom = {"name": "mine", "command": "cat"}
+        self.start(["codex", custom], "--allow-command", "cat")
+        found, _ = self.launches("--route", "codex", "--no-catalog")
+        self.stamp(found["codex"])
+        reply = self.launch("ok")
+        self.assertNotIn("started", reply["launches"][1])
+        self.assertNotIn("spawn_agent", reply["next"])
+
+    def test_a_codex_lead_launches_t3_children_as_before(self):
+        self.codex()
+        self.start(["codex"])
+        entry = self.launches("--route", "t3", "--catalog", self.catalog())[0]["codex"]
+        self.assertNotIn("task_name", entry)
+        self.assertTrue(entry["prompt"].endswith("reviewer=codex attempt=1"))
+
     def test_a_rejected_model_is_replaced_only_with_approval(self):
         self.start(["codex", "agy"])
         found, _ = self.launches("--route", "t3", "--catalog", self.catalog())
@@ -1236,6 +1319,115 @@ class CollectTests(CollectCase):
         self.assertEqual({key: row.get(key) for key in expected}, expected)
         self.assertEqual(self.sections(reply)[0]["agy"], "> No findings.\n")
 
+    def begin_native(self):
+        self.codex()
+        self.start(["codex"])
+        found, _ = self.launches("--route", "codex", "--no-catalog")
+        self.bot_time(500)
+        return found["codex"]
+
+    def test_a_codex_sub_agent_is_collected(self):
+        entry = self.begin_native()
+        said = f"{self.marker_in(entry)}\n- c.py:1: x\nREVIEW_COMPLETE: FINDINGS"
+        child = self.native(entry["task_name"], self.turn(said))
+        reply = self.collect("ok", "--finished", f"codex={child}")
+        self.assertEqual(self.sections(reply)[0]["codex"], "> - c.py:1: x\n")
+        self.assertNotIn("co-review-child", Path(entry["output"]).read_text())
+        row = self.rows()["codex"]
+        self.assertEqual((row["model"], row["duration_s"]), ("gpt-x", 60))
+
+    def test_a_refused_codex_sub_agent_gets_one_more_attempt(self):
+        entry = self.begin_native()
+        given = ("--finished", f"codex=/root/{entry['task_name']}")
+        self.stamp(entry)
+        self.native(entry["task_name"], self.turn(end=None))
+        reply = self.collect("again", *given)
+        self.assertIn("--stopped codex", reply["outstanding"]["codex"])
+        self.assertNotIn("relaunch", reply)
+        # Asked for its marker once. The request must not help a child that had
+        # another's prompt.
+        self.native(entry["task_name"], self.turn("REVIEW_COMPLETE: PASS"))
+        reply = self.collect("again")
+        self.assertNotIn("relaunch", reply)
+        for word in ("co-review-child", "attempt=", "reviewer="):
+            self.assertNotIn(word, json.dumps(reply))
+        self.assertNotIn("codex", reply["outstanding"]["codex"])
+        # The second time it is launched again.
+        reply = self.collect("again")
+        (spec,) = reply["relaunch"]
+        self.assertEqual(spec["attempt"], 2)
+        self.assertIn("attempt=2", self.marker_in(spec))
+        self.assertFalse(Path(entry["stamps"]).exists())
+        self.assertFalse(Path(entry["output"]).exists())
+        self.assertEqual(self.launches()[0]["codex"]["prompt"], spec["prompt"])
+        # The first child's ID again costs nothing.
+        self.assertNotIn("relaunch", self.collect("again", *given))
+        # The new one is asked once too, and then there is no third.
+        child = self.native(spec["task_name"], self.turn("REVIEW_COMPLETE: PASS"))
+        self.collect("again", "--finished", f"codex={child}")
+        reply = self.collect("ok")
+        self.assertEqual(reply["reviewers"]["codex"]["disposition"], "failed")
+        self.assertIn("marker", reply["reviewers"]["codex"]["reason"])
+
+    def test_a_codex_sub_agent_that_stopped_is_launched_again(self):
+        entry = self.begin_native()
+        child = self.native(entry["task_name"], self.turn(end=None))
+        self.collect("again", "--finished", f"codex={child}")
+        # As `next` words it: the same command, with the flag added.
+        reply = self.collect(
+            "again", "--finished", f"codex={child}", "--stopped", "codex"
+        )
+        self.assertEqual([spec["attempt"] for spec in reply["relaunch"]], [2])
+
+    def test_stopped_is_said_of_one_turn_only(self):
+        entry = self.begin_native()
+        first = self.turn("REVIEW_COMPLETE: PASS")
+        child = self.native(entry["task_name"], first)
+        self.collect("again", "--finished", f"codex={child}", "--stopped", "codex")
+        self.native(entry["task_name"], first, self.turn(number=2, end=None))
+        reply = self.collect("again")
+        self.assertNotIn("relaunch", reply)
+        self.assertIn("wait_agent", reply["outstanding"]["codex"])
+
+    def test_a_takeover_forgets_a_saved_reply(self):
+        entry = self.begin_native()
+        Path(entry["output"]).write_text("REVIEW_COMPLETE: PASS\n")
+        self.codex("another-lead")
+        spec = self.launches()[0]["codex"]
+        self.assertEqual(spec["attempt"], 2)
+        self.assertIn("attempt=2", spec["prompt"])
+        self.assertNotIn("started", spec)
+
+    def test_a_shortened_path_costs_no_attempt(self):
+        entry = self.begin_native()
+        child = self.native(
+            entry["task_name"],
+            self.turn(f"{self.marker_in(entry)}\nREVIEW_COMPLETE: PASS"),
+        )
+        short = f"codex=/{entry['task_name']}"
+        self.assertNotIn("relaunch", self.collect("again", "--finished", short))
+        reply = self.collect("ok", "--finished", f"codex={child}")
+        self.assertEqual(reply["reviewers"]["codex"]["disposition"], "ran")
+
+    def test_another_sessions_relaunch_does_not_count(self):
+        entry = self.begin_native()
+        child = self.native(entry["task_name"], self.turn("x"))
+        self.codex("another-lead")
+        reply = self.collect("again", "--finished", f"codex={child}")
+        self.assertEqual(reply["relaunch"][0]["attempt"], 2)
+        # Its own refusal still gets the one relaunch.
+        name = reply["relaunch"][0]["task_name"]
+        child = self.native(name, self.turn(end="turn_aborted"))
+        reply = self.collect("again", "--finished", f"codex={child}")
+        self.assertEqual(reply["relaunch"][0]["attempt"], 3)
+        # A third session gets another attempt, but no second relaunch.
+        self.codex("a-third-lead")
+        spec = self.launches()[0]["codex"]
+        self.assertEqual(spec["attempt"], 3)
+        child = self.native(spec["task_name"], self.turn(end="turn_aborted"))
+        reply = self.collect("ok", "--finished", f"codex={child}")
+        self.assertEqual(reply["reviewers"]["codex"]["disposition"], "failed")
+
     def test_a_saved_reply_counts_when_its_stamp_was_refused(self):
         self.begin(["book"])
         self.bot_time(500)
@@ -1533,6 +1725,54 @@ class RecordTests(RecordCase):
         self.transcript(self.prompt.replace("attempt=1", "attempt=2"), "[]")
         reply = self.record("ok", "--attempt", "2")
         self.assertIn("0 findings", reply["summary"])
+
+    def begin_native_record(self):
+        self.codex()
+        self.begin(["codex"])
+        self.ran("codex", "- c.py:1: x\nREVIEW_COMPLETE: FINDINGS")
+        return self.collect("ok", "--finished", "codex")["reconciler"]
+
+    def test_a_codex_reconciler_is_recorded_without_its_marker(self):
+        spec = self.begin_native_record()
+        self.assertNotIn("subagent_type", spec)
+        said = f"{self.marker_in(spec)}\n{self.verdicts('high', 'wrong')}"
+        child = self.native(spec["task_name"], self.turn(said))
+        self.assertIn("2 findings", self.record("ok", child=child)["summary"])
+        (row,) = [r for r in self.ledger_rows() if "reconciler_model" in r]
+        self.assertEqual(row["reconciler_model"], "gpt-x")
+
+    def test_a_t3_reconciler_can_repeat_the_marker_too(self):
+        spec = self.begin_native_record()
+        self.executable(self.bin / "t3", '#!/bin/sh\ncat "$HOME/thread.json"\n')
+        thread = {"status": "completed", "activeRunId": None, "latestRunId": "r"}
+        reply = f"{self.marker_in(spec)}\n\n{self.verdicts('high')}"
+        said = (("user", spec["prompt"]), ("assistant", reply))
+        messages = [{"role": r, "runId": "r", "text": t} for r, t in said]
+        self.file("thread.json", {"thread": thread, "messages": messages})
+        self.record("ok", child="thread:1")
+
+    def test_a_refused_codex_reconciler_gets_one_more_attempt(self):
+        spec = self.begin_native_record()
+        other = self.marker_in(spec).replace("role=reconciler", "reviewer=codex")
+        turn = self.turn(f"{other}\n{self.verdicts('high')}")
+        child = self.native(spec["task_name"], turn)
+        reply = self.record("again", child=child)
+        self.assertIn("another prompt", reply["reason"])
+        again = reply["relaunch"]
+        self.assertIn("role=reconciler attempt=2", self.marker_in(again))
+        self.assertIn("--attempt 2", again["record"])
+        # A lost answer can be read again.
+        saved = self.collect("ok", own=False)["reconciler"]
+        self.assertEqual(saved, again)
+        child = self.native(again["task_name"], self.turn(end=None))
+        self.assertIn("--stopped", self.record("again", child=child)["next"])
+        reply = self.record("again", "--stopped", child=child)
+        self.assertNotIn("relaunch", reply)
+        self.assertIn("incomplete", reply["next"])
+        self.assertFalse(self.ledger.exists())
+        # A new session gets a child of its own.
+        self.codex("another-lead")
+        self.assertEqual(self.collect("ok", own=False)["reconciler"]["attempt"], 3)
 
     def test_grades_can_change_until_the_ledger_is_tried(self):
         self.begin_record()
@@ -3022,6 +3262,93 @@ class SaveReplyTests(RoundCase):
             (self.folder / f"reconciler.{RUN}.json").unlink()
         self.mapping.unlink()
         self.assertIn("no saved labels", self.save("again", "--reconciler"))
+
+    def codex_child(self, reply="Found it.", who="reviewer=agy", attempt=1, **meta):
+        """A sub-agent named as the driver names it, whatever its reply says."""
+        marker = f"co-review-child: run={RUN} {who} attempt={attempt}"
+        digest = hashlib.sha256(marker.encode()).hexdigest()[:12]
+        name = f"{who.partition('=')[2]}_{attempt}_{digest}"
+        return self.native(name, self.turn(reply.replace("MARKER", marker)), **meta)
+
+    def test_a_codex_child_is_known_by_its_lead_its_name_and_its_marker(self):
+        self.codex()
+        agy = ("--reviewer", "agy")
+        child = self.codex_child("\nMARKER\nFound\nit.")
+        self.assertEqual(
+            self.save("ok", *agy, child=child), (f"agy.{RUN}.out", "Found\nit.\n")
+        )
+        (self.folder / f"agy.{RUN}.out").unlink()
+        self.assertIn("not named", self.save("again", child=child))
+        reason = self.save("again", *agy, "--attempt", "2", child=child)
+        self.assertIn("not named", reason)
+        self.assertIn("not the path", self.save("again", *agy, child=child[6:]))
+        # Codex shows the lead another ID too, which looks like a T3 thread's.
+        proc = ("save-reply", "--run", RUN, "--child", self.LEAD, *agy)
+        self.assertIn("spawn_agent", self.answer(self.drive(*proc), "again")["next"])
+        for said, why in (
+            ("Found it.", "marker line"),
+            ("It says:\nMARKER\nFound it.", "marker line"),
+            ("MARKER", "nothing but"),
+            ("MARKER and more\nFound it.", "another prompt"),
+            ("", "without a reply"),
+        ):
+            with self.subTest(said=said):
+                self.codex_child(said)
+                self.assertIn(why, self.save("again", *agy, child=child))
+        for changes in (
+            {"forked_from_id": self.LEAD},
+            {"session_id": "other"},
+            {"parent_thread_id": "other"},
+            {"agent_path": "/root/other"},
+            {"agent_path": f"/root/x{child}"},
+        ):
+            with self.subTest(changes):
+                self.codex_child("MARKER\nFound it.", **changes)
+                self.save("again", *agy, child=child)
+        # The first request must not show the marker. The next refusal must.
+        self.codex_child("Found it.")
+        proc = ("save-reply", "--run", RUN, "--child", child, *agy)
+        step = self.answer(self.drive(*proc), "again")["next"]
+        self.assertIn("--asked", step)
+        self.assertNotIn("attempt", step)
+        step = self.answer(self.drive(*proc, "--asked"), "again")["next"]
+        marker = f"co-review-child: run={RUN} reviewer=agy attempt=2"
+        digest = hashlib.sha256(marker.encode()).hexdigest()[:12]
+        self.assertIn(marker, step)
+        self.assertIn(f"agy_2_{digest}", step)
+        self.codex_child("MARKER\nFound it.")
+        self.codex_child("MARKER\nFound it.", file="2")
+        self.assertIn("2 files", self.save("again", *agy, child=child))
+
+    def test_only_a_codex_childs_latest_turn_counts(self):
+        self.codex()
+        first = self.codex_child("MARKER\nOne.")
+        name = first.rpartition("/")[2]
+        marker = f"co-review-child: run={RUN} reviewer=agy attempt=1"
+        done = self.turn(f"{marker}\nOne.")
+        argv = ("--reviewer", "agy")
+        self.native(name, done, self.turn(number=2, end=None))
+        reason = self.save("again", *argv, "--stopped", child=first)
+        self.assertIn("stopped before", reason)
+        for second, why in (
+            (self.turn(number=2, end=None), "not finished"),
+            (self.turn(number=2, end="turn_aborted"), "stopped"),
+            (self.turn("Two.", number=2), "marker line"),
+        ):
+            self.native(name, done, second)
+            self.assertIn(why, self.save("again", *argv, child=first))
+        self.native(name, done, self.turn(f"{marker}\nTwo.", number=2))
+        self.assertEqual(self.save("ok", *argv, child=first)[1], "Two.\n")
+
+    def test_a_codex_child_is_refused_where_its_lead_cannot_be_seen(self):
+        self.codex()
+        child = self.codex_child("MARKER\nFound it.")
+        del self.env["CODEX_THREAD_ID"]
+        argv = ("--reviewer", "agy")
+        self.assertIn("not both set", self.save("again", *argv, child=child))
+        self.codex()
+        shutil.rmtree(self.home / ".codex")
+        self.assertIn("no folder", self.save("again", *argv, child=child))
 
     def test_an_unknown_run_reviewer_or_child_is_refused(self):
         self.assertIn("plan", self.save("again", "--reviewer", "codex"))
