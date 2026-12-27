@@ -823,17 +823,18 @@ def prepare_local(
         "base_sha": base_sha,
         "base_branch": base,
     }
+    # First, so that a tree with nothing to review raises no question.
+    if not local_diff(checkout, base_sha).strip():
+        stop(f"the working tree holds no change against {base}")
     attended = not resolved["flags"]["non_interactive"]
     _, warnings = preflight(args, pr, attended)
     if resolved.get("config") == "absent" and "action" in resolved:
-        # Before the tree is read: keeping the config out of git can edit .gitignore.
+        # Before the tree is saved: keeping the config out of git can edit .gitignore.
         resolved = answer_config(args, config)
     state = new_round(resolved, pr, checkout)
     # What already holds uncommitted work, so that a fix is not committed with it.
     state["dirty"] = dirty_files(checkout)
     diff = local_diff(checkout, base_sha)
-    if not diff.strip():
-        stop(f"the working tree holds no change against {base}")
     parsed = reviewer_diff_script.pc.parse_diff(diff.decode(errors="replace"))
     lines = sum(entry.additions + entry.deletions for entry in parsed)
     saved = start_record(
@@ -883,19 +884,23 @@ def local_diff(checkout: str, base_sha: str) -> bytes:
 
 
 def dirty_files(checkout: str) -> Dict[str, str]:
-    """Each file with uncommitted work, by a hash of what it holds now."""
-    argv = ["git", "-C", checkout, "diff", "--name-only", "--no-renames", "-z", "HEAD"]
-    code, out, err = run(argv)
-    if code != 0:
-        raise OSError(f"git diff: {last_line(err) or f'exit {code}'}")
-    names = [os.fsdecode(name) for name in out.split(b"\0") if name]
+    """Each file with uncommitted work, by a hash of its content and mode."""
+    names: List[str] = []
+    # The index too: a staged change can sit under a file that matches HEAD again.
+    for where in ([], ["--cached"]):
+        argv = ["git", "-C", checkout, "diff", *where, "--name-only", "--no-renames"]
+        code, out, err = run([*argv, "-z", "HEAD"])
+        if code != 0:
+            raise OSError(f"git diff: {last_line(err) or f'exit {code}'}")
+        names += [os.fsdecode(name) for name in out.split(b"\0") if name]
     found = {}
     for name in [*names, *dispatch_script.untracked_files(checkout)]:
         path = Path(checkout, name)
         if path.is_symlink():
             data = b"link " + os.fsencode(os.readlink(path))
         elif path.is_file():
-            data = b"file " + path.read_bytes()
+            kind = b"exec " if path.stat().st_mode & 0o100 else b"file "
+            data = kind + path.read_bytes()
         else:
             data = b"other " if path.exists() else b"deleted"
         # `round.json` is UTF-8, and a file's name need not be.
@@ -905,7 +910,7 @@ def dirty_files(checkout: str) -> Dict[str, str]:
 
 
 def edited_since(state: Dict[str, Any]) -> List[str]:
-    """The files whose uncommitted content is not what `prepare` found."""
+    """The files whose uncommitted work is not what `prepare` found."""
     before, now = state["dirty"], dirty_files(state["checkout"])
     return sorted(n for n in {*before, *now} if before.get(n) != now.get(n))
 

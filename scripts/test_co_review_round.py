@@ -2155,7 +2155,11 @@ class LocalTests(LocalCase):
         (self.repo / "new.py").unlink()
         self.git("checkout", "-q", "--", "old.py")
         self.git("branch", "-f", "main", "HEAD")
-        self.assertIn("no change", self.prepare("stop", "--local")["reason"])
+        self.check("preflight-freshness", "FRESHNESS: stale refs=main", 1)
+        self.config.unlink()
+        reply = self.prepare("stop", "--local", options=("--reviewers", "codex"))
+        self.assertIn("no change", reply["reason"])
+        self.assertFalse(self.config.exists())
         self.assertFalse((self.home / ".claude").exists())
 
     def test_the_diff_starts_at_the_merge_base(self):
@@ -2174,6 +2178,9 @@ class LocalTests(LocalCase):
         self.graded()
         meta = self.saved(self.run_id, "meta.json")
         self.assertEqual(meta["repo"], "local/repo")
+        reply = self.phase("fix-check", "again", *self.simple())
+        self.assertIn("wrong-head-remote", reply["reason"])
+        self.phase("close", "ok", *self.simple("deferred"))
 
     def test_a_stale_base_is_asked_about(self):
         self.check("preflight-freshness", "FRESHNESS: stale refs=main", 1)
@@ -2185,6 +2192,17 @@ class LocalTests(LocalCase):
         self.ledger.mkdir(parents=True)
         self.assertIn("ledger", self.record("again")["failed"])
         self.phase("close", "ok", *self.simple("deferred"))
+
+
+class LocalStagedTests(LocalCase):
+    def test_a_file_with_only_staged_work_is_not_committed(self):
+        self.git("add", "old.py")
+        (self.repo / "old.py").write_text("a = 1\n")
+        self.graded()
+        self.phase("fix-check", "ok", *self.simple())
+        (self.repo / "old.py").write_text("a = 3\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
 
 
 class LocalFixTests(LocalCase):
@@ -2223,6 +2241,11 @@ class LocalFixTests(LocalCase):
         reply = self.phase("fix-check", "ok", "--with-edits")
         self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
         self.assertIn(f"close --run {self.run_id}", reply["next"])
+
+    def test_a_mode_change_to_a_file_with_earlier_work_is_listed(self):
+        (self.repo / "old.py").chmod(0o755)
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertEqual((reply["commit"], reply["leave"]), ([], ["old.py"]))
 
     def test_a_block_never_ends_the_round_or_touches_the_tree(self):
         self.git("commit", "-q", "-am", "the user's own commit")
