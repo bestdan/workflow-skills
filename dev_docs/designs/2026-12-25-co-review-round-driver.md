@@ -458,15 +458,19 @@ deceive the driver.
 
 **After a refusal**, the lead stays in Codex:
 
-- When only the marker line is missing, it asks the same child to send its whole final
-  message again, starting with the marker line from its own launch prompt. That request, and
-  the `next` text the driver prints for it, must not quote the marker or name its reviewer,
-  role or attempt. A child with the wrong prompt could copy it and pass check 5.
-- Otherwise, including when the marker line is there but wrong, it launches the child again
-  as the next attempt. Codex refuses a name already
-  used in that session, so the same attempt cannot be launched twice.
-- If that fails too, the reviewer is recorded as failed. For the reconciler, the review is
-  incomplete, as step 8 of `SKILL.md` says.
+- When check 4 fails because the child is still running, it waits for the child to finish
+  and runs the same command again, with the same attempt.
+- When only the marker line is missing, it asks the same child, once per attempt, to send
+  its whole final message again, starting with the marker line from its own launch prompt.
+  That request, and the `next` text the driver prints for it, must not quote the marker or
+  name its reviewer, role or attempt. A child with the wrong prompt could copy it and pass
+  check 5.
+- Otherwise it launches the child again as the next attempt. That includes a child that
+  stopped without completing its turn, a marker line that is there but wrong, and a second
+  reply without one. Codex refuses a name already used in that session, so the same attempt
+  cannot be launched twice.
+- If the relaunched child is refused too, the reviewer is recorded as failed. For the
+  reconciler, the review is incomplete, as step 8 of `SKILL.md` says.
 
 A new session that picks up a lost round cannot take native children the earlier lead
 started, because check 1 ties them to that lead. It launches them again as the next attempt.
@@ -611,10 +615,10 @@ the written steps. PR 10 also keeps the rules for lines the agent still runs:
 `date`, the input lock, codex access, and the tree check before a fix commit. If
 Codex leads have not passed their test round by then, `written-steps.md` stays. **As of
 2026-12-27 they have not, so PR 10 may not delete it**
-([the test round](#the-codex-led-test-round)). They can once issue
-[#2241](https://github.com/bestdan/workflow-skills/issues/2241) ships and a round with
-native children passes. PR 10 can still remove the parts that only
-the other modes read.
+([the test round](#the-codex-led-test-round)). Codex leads can move to the driver
+once issue [#2241](https://github.com/bestdan/workflow-skills/issues/2241) ships and a round
+with native children passes, and `written-steps.md` can be deleted after that.
+PR 10 can still remove the parts that only the other modes read.
 The 10 PRs and 30 points above leave out the Codex wrapper fix (PR
 [bestdan/dotfiles#1784](https://github.com/bestdan/dotfiles/pull/1784)), the Codex test
 round (issue [#2203](https://github.com/bestdan/workflow-skills/issues/2203)) and the two
