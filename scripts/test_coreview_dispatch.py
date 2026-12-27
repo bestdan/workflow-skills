@@ -1178,6 +1178,18 @@ class Input(Base):
         self.assertIn("diff --git a/-dash.txt b/-dash.txt", text)
         self.assertIn("+DASH-FILE", text)
 
+    def test_empty_hidden_files_are_left_out(self):
+        # A sandboxed command leaves these in the checkout while it runs.
+        repo, head = self.make_repo()
+        (repo / ".vscode").touch()
+        (repo / ".kept").write_text("KEPT\n")
+        (repo / "empty.txt").touch()
+        p = self.run_script("input", "--local", "--head", head, "--run", "R1", cwd=repo)
+        text = Path(json.loads(p.stdout)["input"]).read_text()
+        self.assertNotIn(".vscode", text)
+        self.assertIn("+KEPT", text)
+        self.assertIn("b/empty.txt", text)
+
     def test_a_failed_cleanup_keeps_exit_4_and_touches_nothing_else(self):
         # The input path is a directory someone left: removing it fails, and
         # that failure must neither mask exit 4 nor reach other entries.

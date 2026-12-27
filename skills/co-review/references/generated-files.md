@@ -61,8 +61,9 @@ the exact section withheld and its head blob id. Use it three ways:
   source, index or registry URL, a dependency no manifest change in the diff
   explains, a hand edit in a file that says `DO NOT EDIT`. A finding about a
   generated file is yours alone, so it goes to the reconciler like any other.
-  Under `--local`, a file passed with `--untracked` is not in `<RAW>`; read it
-  from the working tree at that path.
+  Under `--local`, the `raw` that `prepare` saved holds untracked files too. By
+  hand, a file passed with `--untracked` is not in `<RAW>`; read it from the
+  working tree at that path.
 
 A repo-configured command that checks a file against its source, such as
 `uv lock --check`, is a planned follow-up, not part of this step.

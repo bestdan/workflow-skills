@@ -1,7 +1,7 @@
 # Written steps: starting a round without the driver
 
 `SKILL.md` step 2 runs `co-review-round.py prepare`, which starts default PR
-rounds. This file holds the same stretch as written steps, for the rounds it
+and `--local` rounds. This file holds the same stretch as written steps, for the rounds it
 does not cover yet. Read it only for one of these.
 
 **`${CLAUDE_PLUGIN_ROOT}` is not filled in here.** Type the plugin path that
@@ -12,7 +12,7 @@ does not cover yet. Read it only for one of these.
 Take steps 1 to 3 below, [the bot wait](#the-bot-wait-and-the-prs-comments), then
 [steps 4 and 5](#step-4-resolve-the-reviewers).
 
-## Local review
+## Local review led by Codex
 
 Take step 1. In place of steps 2 and 3, run the
 [pre-flights](#the-pre-flights) with `--mode local`, then read the change:

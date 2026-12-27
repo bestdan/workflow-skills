@@ -82,21 +82,23 @@ def split_sections(text: str) -> tuple[str, list[str]]:
     return "".join(preamble), ["".join(s) for s in sections]
 
 
-def untracked_section(path: str) -> str:
-    """A file `git diff` does not show, as a section adding all of it.
+def untracked_section(path: str, top: str = "") -> str:
+    """A file `git diff` does not show, as a section adding all of it. `path` is
+    from `top`, or from the working directory.
 
     Read without following a symlink: a link is rendered as its target, the
     way git shows one, and a FIFO or device is noted, never opened."""
+    where = os.path.join(top, path)
     try:
-        st = os.lstat(path)
+        st = os.lstat(where)
         if stat.S_ISLNK(st.st_mode):
-            return symlink_text(path, os.readlink(path))
+            return symlink_text(path, os.readlink(where))
         if not stat.S_ISREG(st.st_mode):
             return (
                 f"diff --git a/{path} b/{path}\n"
                 f"[co-review] untracked {path} is not a regular file; not read\n"
             )
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(where, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
             now = os.fstat(fd)
             if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (
