@@ -222,6 +222,17 @@ and `close` remembers its decisions, so neither needs a shell variable. `close` 
 `next --pr` offers only rounds that began on the installed version and lists the others,
 because rounds from before `close` existed left no sign that they had finished.
 
+**What PR 9 settled.** `prepare` answers with the round's `mode`. A read-only and a
+GitHub Actions round never use the checkout: `prepare` reads the diff by its two
+commits and saves the PR's files at the head in `~/.claude/co-review-captures`, and
+each later phase names that folder as the only place to read them. It is outside
+`co-review-input`, because agy may read all of that folder. A guard block prints a
+`prepare --read-only` line for the user to choose, so a closed PR can be reviewed too.
+A read-only round takes the default reviewers when none are configured, without asking.
+`record` ends it, and afterwards only `record` and `fix-check` still answer. In both
+modes `fix-check` gives only the verdict, and refuses a finding marked `fixed`. A
+GitHub Actions round whose coverage failed closes without final evidence.
+
 The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
 then. If the session is lost before that, the agent finds the
 child in its host's list or starts that reviewer again.
@@ -265,7 +276,8 @@ A phase refuses to run when:
 - the PR's live head is not the one this phase expects (the reviewed SHA, or the
   saved fix SHA after the push), or its base branch changed. The base branch's
   tip must match only in `prepare`, `launch` and the guard re-run after the bot
-  wait; GitHub Actions pins it throughout. The existing PR guard decides this,
+  wait. GitHub Actions pins it throughout, and a read-only round checks it only in
+  `prepare`. The existing PR guard decides this,
   and the driver calls it where `SKILL.md` calls it now. With a fix commit,
   `close` runs the landed check first, so a PR that merged around the push goes to
   the recovery in section 1 instead of this refusal;
@@ -522,7 +534,7 @@ co-review commands in the count. A session that prompts asks once per phase.
 | Default PR                | PRs 2 to 7 |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `--non-interactive`       | PRs 2 to 7 | No phase returns `ask`. Each question takes the default `SKILL.md` gives it: no config means the built-in reviewers, a stale branch is logged and passed, an unapproved replacement model skips that reviewer. Only today's hard errors become `stop`. `/deliver-task` still gets a run ID and reviewed SHA                                                                                                                                                                                         |
 | `--local`                 | PR 8       | Different input: the working tree and untracked files; no stamp or status                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Read-only, GitHub Actions | PR 9       | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and names the chat-only section of `written-steps.md` to continue from. Unattended, it returns `stop`, as today                                                                                                                                                                                                                                                                                      |
+| Read-only, GitHub Actions | PR 9       | Read-only is one result of the pre-flight, or the user's choice after a block. Unattended, it returns `stop`, as before                                                                                                                                                                                                                                                                                                                                                                             |
 | `--post`                  | PR 10      | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Claude Code lead          | All PRs    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Codex lead                | Not yet    | The [test round](#the-codex-led-test-round) failed on 2026-12-27, so Codex leads stay on `written-steps.md` until issue [#2241](https://github.com/bestdan/workflow-skills/issues/2241) adds the reader for [the chosen binding](#binding-a-codex-sub-agent) and a round with native children passes. The owner's Codex wrapper now uses the plugin's file names (PR [bestdan/dotfiles#1784](https://github.com/bestdan/dotfiles/pull/1784)). Replies from T3 children use `save-reply` (section 3) |

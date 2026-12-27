@@ -59,6 +59,10 @@ elif name == "pr list":
     print(json.dumps(world["list"]))
 elif name == "pr diff":
     sys.stdout.write(world["diff"])
+elif name == "api -H":
+    if "diff" not in args[2] or args[3].rpartition("/")[2] not in world["pinned"]:
+        sys.exit("gh: HTTP 404")
+    sys.stdout.write(world["pinned"][args[3].rpartition("/")[2]])
 elif name == "repo view":
     print(world["repo"] if "--jq" in args
           else json.dumps({"defaultBranchRef": {"name": "main"}}))
@@ -189,6 +193,8 @@ class RoundCase(unittest.TestCase):
             "views": [],
             "list": [{"number": 7, "url": URL}],
             "diff": "diff --git a/x b/x\n+1\n",
+            # The diffs that GitHub gives for two commits, by `base...head`.
+            "pinned": {},
             "repo": REPO,
             "statuses": [],
             "reviews": [],
@@ -324,7 +330,7 @@ class PrepareTests(RoundCase):
 
     def test_other_modes_go_to_their_written_section(self):
         written = (ROOT / "skills/co-review/references/written-steps.md").read_text()
-        for flag in ("--local", "--post", "--github-actions"):
+        for flag in ("--local", "--post"):
             with self.subTest(flag=flag):
                 section = self.prepare("ok", flag)["handed_to"]
                 self.assertIn(f"\n## {section}\n", written)
@@ -497,17 +503,6 @@ class QuestionTests(RoundCase):
         self.assertIn("still not on topic", stuck["reason"])
         self.assertIn("--no-handoff", stuck["next"])
         self.assertNotIn("--after-route", stuck["next"])
-
-    def test_a_session_that_cannot_move_is_handed_to_the_written_steps(self):
-        self.check("preflight-cwd", "CWD: foreign ref=topic", 1)
-        self.config.unlink()
-        reply = self.prepare("ok", "7", options=("--no-handoff",))
-        self.assertEqual(reply["handed_to"], "Chat-only review")
-        self.assertEqual(reply["head_sha"], self.head)
-        self.assertTrue(Path(reply["metadata"]).is_file())
-        self.assertEqual(self.posted(), [])
-        self.assertEqual(self.saved(reply["run_id"])["outcome"], "written-steps")
-        self.prepare("stop", "7", "--non-interactive", options=("--no-handoff",))
 
 
 class AbortTests(RoundCase):
@@ -2012,6 +2007,229 @@ class LandedTests(CloseCase):
         reply = self.phase("close", "ok", *self.decide("deferred"))
         self.assertIn("has merged", reply["next"])
         self.assertEqual((len(self.stamps()), self.outcome()), (1, "completed"))
+
+
+class PinnedCase(RecordCase):
+    """A PR whose head is not checked out here, in a checkout with unrelated edits."""
+
+    OPTIONS: "tuple[str, ...]" = ()
+    ARGUMENTS: "tuple[str, ...]" = ()
+
+    def setUp(self):
+        super().setUp()
+        here = self.head
+        (self.repo / "x.py").write_text("1\n")
+        self.git("add", "x.py")
+        self.git("commit", "-q", "-m", "the PR")
+        self.head = self.git("rev-parse", "HEAD")
+        diff = self.git("diff", here, self.head) + "\n"
+        self.git("switch", "-q", "-c", "elsewhere", here)
+        self.git("branch", "-q", "-D", "topic")
+        (self.repo / "unrelated").write_text("x")
+        self.check("preflight-cwd", "CWD: foreign ref=topic", 1)
+        self.view["headRefOid"] = self.head
+        self.world(views=[self.view], pinned={f"{BASE}...{self.head}": diff})
+
+    def begin(self, reviewers, *argv):
+        names = "".join(f"\n  - {name}" for name in reviewers)
+        self.config.write_text(f"local_reviewers:{names}\n")
+        argv = ("7", *self.ARGUMENTS, *argv)
+        self.prepared = self.prepare("ok", *argv, options=self.OPTIONS)
+        self.run_id = self.prepared["run_id"]
+        gate = ("--book", "GATE: pass agent=book") if "book" in reviewers else ()
+        self.launched = self.launch("ok", "--route", "cli", *gate)
+        self.entries = {e["reviewer"]: e for e in self.launched["launches"]}
+        self.bot_time(500)
+
+    def phase(self, name, result, *argv):
+        return self.answer(self.drive(name, "--run", self.run_id, *argv), result)
+
+    def decide(self, high="deferred", **changes):
+        path = self.home / "decisions.json"
+        findings = [
+            {"verdict": verdict, "disposition": what, "decoration": "non-blocking"}
+            for verdict, what in (("high", high), ("wrong", "dropped"))
+        ]
+        path.write_text(json.dumps({"findings": findings, **changes}))
+        return ("--decisions", str(path))
+
+    def assert_reads_the_pinned_files(self):
+        files = self.prepared["files"]
+        self.assertEqual((Path(files) / "x.py").read_text(), "1\n")
+        self.assertIn("+1", Path(self.prepared["raw"]).read_text())
+        packet = self.folder / f"reconciler-input.{self.run_id}.md"
+        for told in (self.prepared["next"], self.launched["next"]):
+            self.assertRegex(told, "only from")
+        self.assertIn(files, packet.read_text())
+        self.assertNotIn(str(self.repo), packet.read_text())
+
+
+class ReadOnlyTests(PinnedCase):
+    OPTIONS = ("--no-handoff",)
+
+    def test_a_round_ends_after_the_ledger_and_publishes_nothing(self):
+        self.begin_record()
+        self.assertEqual(self.prepared["mode"], "read-only")
+        self.assertNotIn("status", self.prepared)
+        self.assert_reads_the_pinned_files()
+        # The base branch may move on: there is nothing to publish against it.
+        self.world(views=[{**self.view, "baseRefOid": "c" * 40}])
+        self.assertIn("no `close`", self.phase("close", "again")["reason"])
+        reply = self.record("ok")
+        self.assertTrue(self.counted(reply))
+        self.assertNotIn("close", reply)
+        self.assertEqual(list(reply["written"]), ["ledger"])
+        self.assertEqual((self.posted(), self.stamps()), ([], []))
+        self.assertEqual(len(self.ledger_rows()), 3)
+        self.assertEqual(self.saved(self.run_id)["outcome"], "completed")
+
+        # The report still needs the grades and the verdict, by any plugin version.
+        path = self.state_file().with_name("meta.json")
+        meta = json.loads(path.read_text())
+        path.write_text(json.dumps({**meta, "co_review_version": "0.0.1"}))
+        self.assertEqual(self.record("ok"), reply)
+        self.assertIn(f"record --run {self.run_id}", self.phase("next", "ok")["next"])
+        refused = self.phase("fix-check", "again", *self.decide("fixed"))
+        self.assertIn("`deferred`", refused["reason"])
+        reply = self.phase("fix-check", "ok", *self.decide())
+        self.assertEqual(reply["verdict"], "pass with suggestions")
+        self.assertFalse(reply["edit"])
+        self.assertIn("ended", self.phase("collect", "stop")["reason"])
+        self.assertEqual(self.saved(self.run_id)["outcome"], "completed")
+        self.assertEqual((self.posted(), len(self.ledger_rows())), ([], 3))
+
+    def test_a_base_that_moves_stops_neither_launch_nor_collect(self):
+        self.config.write_text("local_reviewers:\n  - codex\n")
+        self.run_id = self.prepare("ok", "7", options=self.OPTIONS)["run_id"]
+        self.world(views=[{**self.view, "baseRefOid": "c" * 40}])
+        self.launch("ok", "--route", "cli")
+        self.bot_time(500)
+        self.collect("ok", "--failed", "codex")
+
+    def test_a_head_that_moves_ends_the_round_without_a_status(self):
+        self.begin_record()
+        self.world(views=[{**self.view, "headRefOid": "c" * 40}])
+        reply = self.record("stop")
+        self.assertIn("head-moved", reply["reason"])
+        self.assertFalse(reply["status_posted"])
+        self.assertEqual((self.posted(), self.ledger.exists()), ([], False))
+
+    def test_the_book_reviewer_is_told_where_the_files_are(self):
+        self.begin(["book"])
+        self.assertIn(self.prepared["files"], self.entries["book"]["prompt"])
+
+    def test_a_missing_config_is_neither_asked_about_nor_written(self):
+        self.config.unlink()
+        reply = self.prepare("ok", "7", options=self.OPTIONS)
+        self.assertIn("codex", [r["name"] for r in reply["reviewers"]])
+        self.assertFalse(self.config.exists())
+        self.assertTrue(self.saved(reply["run_id"])["args"]["interactive"])
+
+    def test_the_user_can_choose_it_for_a_pr_the_guard_blocks(self):
+        self.world(views=[{**self.view, "state": "CLOSED"}])
+        blocked = self.prepare("stop", "7")
+        line = blocked["next"][blocked["next"].index("python3 ") :]
+        reply = self.answer(self.drive(*shlex.split(line)[2:]), "ok")
+        self.assertEqual(reply["mode"], "read-only")
+        self.assertEqual(self.posted(), [])
+
+    def test_nobody_gets_it_unattended_or_in_another_mode(self):
+        self.prepare("stop", "7", "--non-interactive", options=self.OPTIONS)
+        self.world(views=[{**self.view, "state": "CLOSED"}])
+        self.assertNotIn(
+            "--read-only", self.prepare("stop", "7", "--non-interactive")["next"]
+        )
+        for flag in ("--non-interactive", "--local", "--post"):
+            with self.subTest(flag=flag):
+                self.prepare("stop", "7", flag, options=("--read-only",))
+        self.assert_nothing_started()
+
+    def test_an_absent_head_is_fetched_and_moves_no_ref(self):
+        remote = self.home / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("push", "-q", str(remote), f"{self.head}:refs/heads/topic")
+        self.git("reflog", "expire", "--expire=now", "--all")
+        self.git("gc", "-q", "--prune=now")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("cat-file", "-e", self.head)
+        self.git("config", f"url.{remote}.insteadOf", f"https://github.com/{REPO}.git")
+        self.git("remote", "set-url", "origin", f"git@github.com:{REPO}")
+        self.assertIn(
+            "could not fetch", self.prepare("stop", "7", options=self.OPTIONS)["reason"]
+        )
+        self.git("remote", "set-url", "origin", f"https://github.com/{REPO}.git")
+        refs = self.git("for-each-ref")
+        reply = self.prepare("ok", "7", options=self.OPTIONS)
+        self.assertEqual((Path(reply["files"]) / "x.py").read_text(), "1\n")
+        self.assertEqual(self.git("for-each-ref"), refs)
+        self.assertFalse((self.repo / ".git" / "FETCH_HEAD").exists())
+
+    def test_a_diff_that_does_not_fit_the_head_is_not_reviewed(self):
+        wrong = "diff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-0\n+1\n"
+        self.world(pinned={f"{BASE}...{self.head}": wrong})
+        reply = self.prepare("stop", "7", options=self.OPTIONS)
+        self.assertIn("absent at head", reply["reason"])
+
+
+class ActionsTests(PinnedCase):
+    """A PR that GitHub Actions opened, which is published and never edited."""
+
+    ARGUMENTS = ("--github-actions",)
+
+    def setUp(self):
+        super().setUp()
+        self.view["author"] = {"login": "app/github-actions", "is_bot": True}
+        self.world(views=[self.view])
+
+    def finish(self, result="ok"):
+        said = {
+            "recommendation": "no further round",
+            "consult_calls": [],
+            "verification_open": 0,
+        }
+        return self.phase("close", result, *self.decide(**said))
+
+    def test_a_round_is_stamped_and_never_edits(self):
+        self.begin_record()
+        self.assertEqual(self.prepared["mode"], "github-actions")
+        self.assertEqual([state for state, _ in self.posted()], ["pending"])
+        self.assert_reads_the_pinned_files()
+        self.record("ok")
+        self.assertEqual(self.posted()[-1], ("success", "2 reviewers ran"))
+        self.assertEqual(len(self.stamps()), 1)
+        self.assertIn("no `push`", self.phase("push", "again")["reason"])
+        reply = self.phase("fix-check", "ok", *self.decide())
+        self.assertFalse(reply["edit"])
+        self.assertIn("`close`", reply["next"])
+
+        reply = self.finish()
+        self.assertIn("no fix commit", reply["written"]["carry"])
+        self.assertNotIn("land-pr-shadow", reply["next"])
+        self.assertIn("co-review-evidence", self.stamps()[-1])
+        self.assertEqual(self.saved(self.run_id)["outcome"], "completed")
+
+    def test_failed_coverage_ends_the_round_without_final_evidence(self):
+        self.begin(["codex"])
+        prompt = self.collect("ok", "--failed", "codex")["reconciler"]["prompt"]
+        self.transcript(prompt, self.verdicts("high", "wrong"))
+        self.record("ok")
+        self.assertEqual(self.posted()[-1][0], "failure")
+        self.assertIn("coverage failed", self.finish()["next"])
+        self.assertEqual(len(self.stamps()), 1)
+        self.assertNotIn("co-review-evidence", self.stamps()[0])
+        self.assertEqual(self.saved(self.run_id)["outcome"], "completed")
+
+    def test_a_base_that_moves_blocks_publication(self):
+        self.begin_record()
+        self.world(views=[{**self.view, "baseRefOid": "c" * 40}])
+        self.assertIn("base-moved", self.record("stop")["reason"])
+        self.assertEqual(self.stamps(), [])
+
+    def test_a_pr_by_anyone_else_is_refused(self):
+        self.view["author"] = {"login": "bestdan-bot"}
+        self.world(views=[self.view])
+        self.prepare("stop", "7", *self.ARGUMENTS)
+        self.assert_nothing_started()
 
 
 class NextByPrTests(RoundCase):

@@ -76,6 +76,11 @@ fallback existed. A read-only review applies no fix and posts no stamp or
 review that never reached the PR. Ending the run lets `/deliver-task` park the
 task as `co-review unavailable` instead.
 
+`co-review-round.py prepare` runs this fallback itself, and answers with
+`mode: read-only`. Then `files` holds the PR's files, `capture` the folder with
+`capture.json`, and the round ends after `record`. The two parts below are the same
+work by hand, except that the last item says how every such review is reported.
+
 ### Pin the review inputs (step 3)
 
 Use the full `baseRefOid` and `headRefOid` from the PR metadata. Fetch the
