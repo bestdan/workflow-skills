@@ -222,6 +222,17 @@ and `close` remembers its decisions, so neither needs a shell variable. `close` 
 `next --pr` offers only rounds that began on the installed version and lists the others,
 because rounds from before `close` existed left no sign that they had finished.
 
+**What PR 9 settled.** `prepare` answers with the round's `mode`. A read-only and a
+GitHub Actions round never use the checkout: `prepare` reads the diff by its two
+commits and saves the PR's files at the head in `~/.claude/co-review-captures`, and
+each later phase names that folder as the only place to read them. It is outside
+`co-review-input`, because agy may read all of that folder. A guard block prints a
+`prepare --read-only` line for the user to choose, so a closed PR can be reviewed too.
+A read-only round takes the default reviewers when none are configured, without asking.
+`record` ends it, and afterwards only `record` and `fix-check` still answer. In both
+modes `fix-check` gives only the verdict, and refuses a finding marked `fixed`. A
+GitHub Actions round whose coverage failed closes without final evidence.
+
 The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
 then. If the session is lost before that, the agent finds the
 child in its host's list or starts that reviewer again.
@@ -404,7 +415,7 @@ co-review commands in the count. A session that prompts asks once per phase.
 | Default PR                | PRs 2 to 7         |                                                                                                                                                                                                                                                                                                                                                              |
 | `--non-interactive`       | PRs 2 to 7         | No phase returns `ask`. Each question takes the default `SKILL.md` gives it: no config means the built-in reviewers, a stale branch is logged and passed, an unapproved replacement model skips that reviewer. Only today's hard errors become `stop`. `/deliver-task` still gets a run ID and reviewed SHA                                                  |
 | `--local`                 | PR 8               | Different input: the working tree and untracked files; no stamp or status                                                                                                                                                                                                                                                                                    |
-| Read-only, GitHub Actions | PR 9               | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and names the chat-only section of `written-steps.md` to continue from. Unattended, it returns `stop`, as today                                                                                                                                               |
+| Read-only, GitHub Actions | PR 9               | Read-only is one result of the pre-flight, or the user's choice after a block. Unattended, it returns `stop`, as before                                                                                                                                                                                                                                      |
 | `--post`                  | PR 10              | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                                                                   |
 | Claude Code lead          | All PRs            |                                                                                                                                                                                                                                                                                                                                                              |
 | Codex lead                | After a test round | Codex leads read `written-steps.md` until one Codex-led round passes end to end on the driver. Verified mismatch to fix first: the owner's Codex wrapper (`scripts/codex_co_review.py` in `bestdan/dotfiles`) uses its own input, output and timing file names, so `collect` would not find its files. Replies from T3 children use `save-reply` (section 3) |

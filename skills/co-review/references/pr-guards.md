@@ -39,7 +39,8 @@ dirty files and uses the guard only for `fix` and `push`.
 In default mode, add `--branch '<headRefName>'` in every phase. After
 routing, run from the actual session checkout. A switch, reset, pull,
 rebase or stash needs the user's decision. To accept the chat-only
-alternative after a block, restart with the pinned input procedure in
+alternative after a block, run the `prepare --read-only` line that the block
+printed. By hand, restart with the pinned input procedure in
 [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff).
 The chat-only path ends at the report and skips status, stamp and review
 publication.
@@ -54,6 +55,10 @@ to each status write. Pass both `--branch '<headRefName>'` and
 Require an open PR at the exact GitHub URL, `app/github-actions` with
 `is_bot: true`, the same head and base repository and its owner or the
 `bestdan` operator pair above. Stop on any mismatch.
+
+The driver does what follows, up to the decisions: every high and medium finding
+is `deferred`, and publication still waits for the attended approval in step 12.
+By hand:
 
 - **Step 3.** After `prepare`, use the [pinned capture](reaching-the-prs-branch.md#pin-the-review-inputs-step-3)
   in place of checkout preflights and the moving PR diff. Run `dispatch`
