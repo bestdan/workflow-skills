@@ -42,11 +42,16 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from agent_host import Provider, resolve_model
-from agent_host_t3 import matching_providers, pin_equivalent, pin_search
+from agent_host_t3 import (
+    matching_providers,
+    pin_equivalent,
+    pin_search,
+    single_provider_problem,
+)
 
 # Reviewer -> the T3 driverKind that runs it. A reviewer with no entry has no
 # T3 route unless --provider-instance names one.
-T3_DRIVERS = {"codex": "codex", "agy": "antigravity"}
+T3_DRIVERS = {"codex": "codex", "agy": "antigravity", "copilot": "githubCopilot"}
 
 MINIMUM_RAN = 2
 
@@ -148,6 +153,19 @@ def resolve_one(
             providers = read_providers(capabilities, route, reviewer, provider_instance)
             if catalog:
                 listing = read_providers(catalog, route, reviewer, provider_instance)
+            if route == "t3" and reviewer == "copilot" and not provider_instance:
+                # Copilot's two T3 drivers are different launchers, not spare
+                # accounts, so never pick between them.
+                problem = single_provider_problem(providers)
+                if problem:
+                    return {
+                        "requested_model": requested,
+                        "model": None,
+                        "status": "provider_unavailable",
+                        "detail": problem,
+                        "route": route,
+                        "reviewer": reviewer,
+                    }
             if route == "t3":
                 # A served equivalent is the pin itself, so it wins over a
                 # standing replacement approval, as a served pin does.
