@@ -793,6 +793,12 @@ class SelectTests(unittest.TestCase):
         for owner in (NATIVE, REGISTRY, relabelled):
             _, r = self.copilot(rows, "--provider-instance", f"copilot={owner}")
             self.assertEqual(r["selected"][0]["provider_instance"], owner)
+        # Naming another agent's provider must not run it as copilot.
+        _, r = self.copilot(
+            [*rows, codex(["auto"])], "--provider-instance", "copilot=codex"
+        )
+        self.assertEqual(r["selected"], [])
+        self.assertEqual(r["skipped"][0]["status"], "provider_unavailable")
 
     def test_copilot_model_missing_from_a_cut_listing_is_searched(self) -> None:
         rows = [copilot(NATIVE, False), copilot(REGISTRY, omittedModels=18)]
