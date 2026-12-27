@@ -425,8 +425,8 @@ only. Issue
 [#2241](https://github.com/bestdan/workflow-skills/issues/2241) builds this. Until then a
 native child is still refused.
 
-For a Codex lead, `launch` and `collect` print three more things for each native child they
-tell the lead to start:
+For a Codex lead, `launch`, `collect` and `record` print three more things for each native
+child they tell the lead to start, a relaunch included:
 
 - **The task name**: the reviewer or role, the attempt, and the first 12 hex digits of the
   SHA-256 of the marker line, such as `agy_1_4b68770ab4a3`. The reviewer or role is
@@ -476,6 +476,7 @@ deceive the driver.
 
 A new session that picks up a lost round cannot take native children the earlier lead
 started, because check 1 ties them to that lead. It launches them again as the next attempt.
+The attempt number goes up, but this does not use the one relaunch allowed after a refusal.
 Resuming the original lead keeps its session ID, so its children are still accepted.
 
 **Evidence.** On 2026-12-27, with codex-cli 0.180.0, a throwaway read-only script made
