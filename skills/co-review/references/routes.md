@@ -20,7 +20,7 @@ Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
 (true when more model IDs may exist). A host without a catalog passes `--no-catalog` in place of `--capabilities` and
 `--catalog`; an unverified `ok` permits an attempt with the returned pin.
 
-For a round that `prepare` started, `co-review-round.py launch` makes the calls in
+For a round that `prepare` did not hand to the written steps, `co-review-round.py launch` makes the calls in
 the next two sections. Give it `--route` and the host's catalog, saved to a file as
 `--catalog`, or `--no-catalog`. It asks for a lookup or an approval when it needs one,
 and each entry it returns names the command to run if the host refuses that launch.

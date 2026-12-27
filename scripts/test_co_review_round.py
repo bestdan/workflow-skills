@@ -41,6 +41,11 @@ name = " ".join(args[:2])
 if name in world["fail"]:
     sys.exit("gh: HTTP 502")
 if name == "pr view":
+    if world["abort_during_view"]:
+        run, world["abort_during_view"] = world["abort_during_view"], None
+        (home / "world.json").write_text(json.dumps(world))
+        subprocess.run([sys.executable, os.environ["DRIVER"], "abort", "--run", run,
+                        "--reason", "owner"], check=True, stdout=subprocess.DEVNULL)
     views = world["views"]
     fields = args[args.index("--json") + 1].split(",")
     print(json.dumps({f: views[0].get(f) for f in fields}))
@@ -163,6 +168,7 @@ class RoundCase(unittest.TestCase):
             "fail": [],
             "lock_state": False,
             "abort_during_post": False,
+            "abort_during_view": None,
         }
         if path.exists():
             state = json.loads(path.read_text())
@@ -702,6 +708,13 @@ class LaunchTests(LaunchCase):
         self.assertEqual(self.launches("--route", "cli")[0], {})
         self.assertEqual(self.recorded()[1], {"mine": "skipped"})
 
+    def test_a_declined_reviewer_is_skipped_whatever_its_kind(self):
+        self.start(["codex", "copilot", "book"])
+        argv = ("--route", "cli", "--decline", "copilot", "--decline", "book")
+        found, skips = self.launches(*argv)
+        self.assertEqual(list(found), ["codex"])
+        self.assertEqual(sorted(skips), ["book", "copilot"])
+
     def test_book_waits_for_its_gate_and_is_launched_with_its_marker(self):
         self.start(["book"])
         self.assertIn(
@@ -824,6 +837,14 @@ class LaunchGuardTests(LaunchCase):
             (state["outcome"], state["abort_reason"]), ("aborted", "owner")
         )
         self.assertNotIn("launch", state["phases"])
+
+    def test_an_abort_after_launch_has_finished_wins(self):
+        self.start(["codex"])
+        self.launch("ok", "--route", "cli")
+        # The rerun only reads the live PR. The abort lands while it does.
+        self.assertIn("launch", self.saved(self.run_id)["phases"])
+        self.world(abort_during_view=self.run_id)
+        self.assertIn("aborted", self.launch("stop")["reason"])
 
 
 class HostLaunchTests(LaunchCase):

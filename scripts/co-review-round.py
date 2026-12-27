@@ -61,10 +61,12 @@ launch
               that model replace its pin. --decline <reviewer> goes on without it.
   --searched  <reviewer>=<file>, the lookup that `launch` asked for.
   --provider-instance, --pin
-              <reviewer>=<value>, the host account to use, or the model to ask for.
+              <reviewer>=<value>, the host account to use, or the model to ask for
+              when the config names none.
   --without-conventions
               go on when the review conventions cannot be attached.
-  Three report a launch that was refused, and change only that reviewer's:
+  Three report a launch that was refused, and change only that reviewer's. Under
+  cheap-single, the next candidate can then take its place:
   --diff-only codex      the harness refused codex's repo-access line.
   --rejected <reviewer>  the host answered model_unavailable. Give its current
                          listing as --catalog.
@@ -1054,8 +1056,7 @@ def save_launch(run_id: str, plan: Dict[str, Any], finished: bool = False) -> No
 
 def launch(args: argparse.Namespace) -> NoReturn:
     state = saved_round(args.run)
-    if state["outcome"] == "aborted":
-        stop(f"the round was aborted: {state['abort_reason']}")
+    stop_if_aborted(state)
     if state["outcome"]:
         stop("this round was handed to the written steps", "Continue it there.")
     if "prepare" not in state["phases"]:
@@ -1126,7 +1127,14 @@ def launch_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
         check_dispatch(run_id, state)
     if not finished:
         save_launch(run_id, plan, finished=True)
+    # An abort can land during the calls above, and a finished launch saves nothing.
+    stop_if_aborted(saved_round(run_id))
     answer_launch(run_id, plan)
+
+
+def stop_if_aborted(state: Dict[str, Any]) -> None:
+    if state["outcome"] == "aborted":
+        stop(f"the round was aborted: {state['abort_reason']}")
 
 
 def check_dispatch(run_id: str, state: Dict[str, Any]) -> None:
@@ -1339,7 +1347,6 @@ def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -
     todo = [r for r in state["args"]["reviewers"] if r["name"] not in entries]
     if not todo:
         return
-    names = [r["name"] for r in todo]
     ask_about_commands(run_id, facts, todo)
     route = facts.get("route")
     if not route:
@@ -1349,6 +1356,24 @@ def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -
             "host's route and its catalog saved to a file: "
             + launch_line(run_id, "--route", "ROUTE", "--catalog", "FILE"),
         )
+    for reviewer in todo:
+        name = reviewer["name"]
+        if name in facts.get("declined", []):
+            custom = reviewer["kind"] == "custom"
+            hosted_name = route != "cli" and not custom and name != "book"
+            entries[name] = skipped(
+                name,
+                f"the user {'did not approve its command' if custom else 'declined it'}",
+                **(
+                    {"route": route, "requested_model": pin_for(facts, reviewer)}
+                    if hosted_name
+                    else {}
+                ),
+            )
+    todo = [r for r in todo if r["name"] not in entries]
+    if not todo:
+        return
+    names = [r["name"] for r in todo]
     if (
         "book" in names
         and "book" not in facts
@@ -1503,8 +1528,6 @@ def select_hosted(
         ):
             if name in facts.get(fact, {}):
                 argv += [flag, f"{name}={facts[fact][name]}"]
-        if name in facts.get("declined", []):
-            argv += ["--decline", name]
     code, out, err = script("co-review-route.py", "select", *argv)
     if code not in (0, 3):
         again(
@@ -1580,10 +1603,8 @@ def cli_entry(run_id: str, rendered: Dict[str, Any]) -> Dict[str, Any]:
 def local_entry(
     run_id: str, state: Dict[str, Any], plan: Dict[str, Any], reviewer: Dict[str, Any]
 ) -> Dict[str, Any]:
-    facts, name = plan["facts"], reviewer["name"]
+    name = reviewer["name"]
     if reviewer["kind"] == "custom":
-        if name in facts.get("declined", []):
-            return skipped(name, "the user did not approve its command")
         files = files_for(run_id, name)
         out, stamps = spelled(files["output"]), spelled(files["stamps"])
         # The approved command stands on lines of its own, byte for byte.

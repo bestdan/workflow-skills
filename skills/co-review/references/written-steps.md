@@ -87,7 +87,7 @@ Run step 1's call again, adding `--non-interactive` before its `--` when `corevi
 
 ### Step 5: start the reviewers
 
-`SKILL.md` steps 4 and 5 run `co-review-round.py launch` for the rounds that `prepare` starts. Do both steps by hand here, then continue at its step 6.
+`SKILL.md` steps 4 and 5 run `co-review-round.py launch` for the rounds that `prepare` does not hand off. Do both steps by hand here, then continue at its step 6.
 
 - **Pick them.** No reviewers (`--remote`, or `config: empty`) → continue Claude-only. `select: first-available` (cheap-single) → take the first available one in list order and skip the others: on a host-managed route that is `co-review-route.py select`'s `selected` ([routes](routes.md)), otherwise the CLI detection below. Run the ones that are available and pass their gates, confirming each unapproved `custom` one first, and note which will run.
 - **Start them in parallel.** Save the [reviewer plan](recording.md#reviewer-completion) first, and read each [playbook](../reviewers/). Host-managed launches follow [routes](routes.md) and skip Grok. Dispatch CLI reviewers only on `GATE: pass`, except agy, which uses its [roster check and approved fallback](../reviewers/agy.md); record the returned actual model for a classified `ran`. Build the input once, then render one `command` per built-in reviewer with its route. A custom command needs approval, including preapproval under `--non-interactive`.
