@@ -109,13 +109,16 @@ record
   child is read, and says whether the tree changed while the child ran. A PR that
   moved ends the round before anything is written.
   The three writes do not wait for each other: when one fails, the others are
-  still made, and the answer is `again`, with the reason in `failed`. A rerun
-  makes only the writes that are missing. `ok` means the ledger has the round.
+  still made, and the answer is `again`, with the reason in `failed`. The first
+  ledger call also checks the round, so when it fails that check, or is cut off,
+  nothing is published yet and the answer has no `failed`. A rerun makes only the
+  writes that are missing. `ok` means the ledger has the round.
   Once the ledger write has been tried, the grades cannot change.
   --child, --attempt
               as for `save-reply`.
   --model     the model the host says ran. It is used only when the child's own
-              transcript names none, as on T3.
+              transcript names none, as on T3. Give it on the first call: once the
+              ledger write has been tried, it is ignored.
 
 abort
   Marks the round aborted, and posts `failure` if this round's own pending
@@ -1137,8 +1140,8 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
         saved=path,
         next="Append the closing stamp if it is not there yet, then classify the file."
         if args.reviewer
-        else f'Continue from "Record the grades" in {WRITTEN_STEPS}, with this file '
-        "as the reconciler's array.",
+        else f'Continue from item 4 of "Record the grades" in {WRITTEN_STEPS}, with '
+        "this file as the reconciler's array.",
     )
 
 
@@ -2621,7 +2624,8 @@ def write_out(run_id: str, pr: Dict[str, Any], kept: Dict[str, Any]) -> Dict[str
             failed["ledger"] = last_line("\n".join(why)) or f"finish exited {code}"
         else:
             # Exit 1 comes before the ledger is opened, so the grades may change,
-            # unless an earlier call got further and was cut off.
+            # unless an earlier call got further and was cut off. A call cut off now
+            # may not have finished its own checks, so nothing is published on it.
             kept["graded"] = before or code != 1
             save_record(run_id, kept)
             again(

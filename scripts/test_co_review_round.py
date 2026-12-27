@@ -1028,7 +1028,7 @@ class CollectCase(LaunchCase):
         if output is not None:
             Path(entry["output"]).write_text(output)
 
-    def transcript(self, prompt, reply):
+    def transcript(self, prompt, reply, model="claude-x"):
         path = self.home / f".claude/projects/p/s/subagents/agent-{self.AGENT}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         rows = [
@@ -1037,7 +1037,7 @@ class CollectCase(LaunchCase):
                 "type": "assistant",
                 "message": {
                     "id": "m",
-                    "model": "claude-x",
+                    **({"model": model} if model else {}),
                     "stop_reason": "end_turn",
                     "content": reply,
                 },
@@ -1358,9 +1358,9 @@ class RecordTests(CollectCase):
             ]
         )
 
-    def record(self, result, *argv, child=None):
+    def record(self, result, *argv, child=None, script=SCRIPT):
         argv = ("record", "--run", self.run_id, "--child", child or self.AGENT, *argv)
-        return self.answer(self.drive(*argv), result)
+        return self.answer(self.drive(*argv, script=script), result)
 
     def stamps(self):
         log = (self.home / "gh.log").read_text().splitlines()
@@ -1408,6 +1408,15 @@ class RecordTests(CollectCase):
         proc = self.drive("next", "--run", self.run_id)
         self.assertIn(f"record --run {self.run_id}", self.answer(proc, "ok")["next"])
 
+    def test_the_hosts_model_is_used_only_when_the_reply_names_none(self):
+        for said, recorded in (("claude-x", "claude-x"), (None, "host-model")):
+            with self.subTest(said=said):
+                self.begin_record()
+                self.transcript(self.prompt, self.verdicts("high"), model=said)
+                self.record("ok", "--model", "host-model")
+                runs = [r for r in self.ledger_rows() if "reconciler_model" in r]
+                self.assertEqual(runs[-1]["reconciler_model"], recorded)
+
     def test_a_failed_ledger_write_still_stamps_and_posts(self):
         self.begin_record()
         self.ledger.parent.mkdir(parents=True)
@@ -1431,6 +1440,32 @@ class RecordTests(CollectCase):
         self.world(views=[self.view])
         self.assertEqual(self.record("ok")["verdicts"]["high"], 1)
         self.assertEqual((len(self.posted()), len(self.stamps())), (posts, 1))
+        self.assertEqual(len(self.ledger_rows()), 3)
+
+    def test_nothing_is_published_on_a_ledger_call_that_was_cut_off(self):
+        self.begin_record()
+        cut = self.home / "cut.py"
+        cut.write_text(
+            "import importlib.util as u, sys\n"
+            f"spec = u.spec_from_file_location('r', {str(SCRIPT)!r})\n"
+            "r = u.module_from_spec(spec); spec.loader.exec_module(r)\n"
+            "real = r.run\n"
+            "def run(argv, timeout=300):\n"
+            "    done = real(argv, timeout)\n"
+            "    return (127, b'', 'timed out') if 'finish' in argv else done\n"
+            "r.run = run\n"
+            "sys.exit(r.main())\n"
+        )
+        reply = self.record("again", script=cut)
+        self.assertIn("timed out", reply["reason"])
+        self.assertEqual((self.stamps(), self.posted()[-1][0]), ([], "pending"))
+        # The ledger has these grades after all, so no others are taken.
+        self.assertEqual(len(self.ledger_rows()), 3)
+        self.transcript(self.prompt, self.verdicts("medium"))
+        reply = self.record("ok")
+        self.assertEqual(reply["verdicts"]["high"], 1)
+        self.assertIn("duplicate", reply["written"]["ledger"])
+        self.assertEqual(self.posted()[-1][0], "success")
         self.assertEqual(len(self.ledger_rows()), 3)
 
     def test_a_failed_stamp_does_not_hold_back_the_status(self):

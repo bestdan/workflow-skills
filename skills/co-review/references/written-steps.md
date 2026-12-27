@@ -168,8 +168,9 @@ rounds `prepare` starts. Join the dispatches through their hosts. Save each host
 reply with [`save-reply`](routes.md#saving-a-hosted-reply), then classify and record
 every reviewer, the bot and your own review, and run the completion gate, as
 [recording](recording.md#reviewer-completion) says. Assign the
-[blind labels](recording.md#save-the-run-decisions), and continue step 8 from **Spawn
-it**, building the packet yourself. Then [record the grades](#record-the-grades).
+[blind labels](recording.md#save-the-run-decisions), and build the packet yourself. Before
+the spawn, take item 1 of [Record the grades](#record-the-grades). Then continue step 8
+from **Spawn it**, and take the other items when the reconciler returns.
 
 ### Record the grades
 
