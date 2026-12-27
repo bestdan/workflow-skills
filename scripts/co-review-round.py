@@ -2530,8 +2530,6 @@ def record_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
                 f"attempt {kept['attempt']}",
                 f"Those stand. Run: {record_line(run_id, kept)}",
             )
-        if "record" in state["phases"]:
-            raise Done(**state["phases"]["record"]["answer"])
     else:
         kept = grade(args)
         save_record(run_id, kept)
@@ -2541,23 +2539,20 @@ def record_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
     failed = write_out(run_id, pr, kept)
     answer = recorded(run_id, state, kept, failed)
     if not failed:
-        save_record(run_id, kept, answer)
+        save_record(run_id, kept, finished=True)
     raise answer
 
 
-def save_record(
-    run_id: str, kept: Dict[str, Any], answer: Optional[Done] = None
-) -> None:
+def save_record(run_id: str, kept: Dict[str, Any], finished: bool = False) -> None:
     with round_lock(run_id) as path:
         state = record.read_json(path)
         stop_if_aborted(state)
         state["record"] = kept
-        if answer:
+        if finished:
             facts = json.dumps([kept["child"], kept["attempt"]])
             state["phases"]["record"] = {
                 "inputs": hashlib.sha256(facts.encode()).hexdigest(),
                 "finished_at": int(time.time()),
-                "answer": answer.answer,
             }
         record.write_json(path, state)
 
