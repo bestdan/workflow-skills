@@ -12,7 +12,12 @@ accounts. Dispatch uses the first account currently advertising the selected
 model. An explicit instance limits the search and any retry to that account.
 Co-review accepts the native payload
 with `--route t3`. It maps reviewer `codex` to driver `codex` and reviewer
-`agy` to `antigravity`. Other drivers require an explicit provider instance.
+`agy` to `antigravity`. Reviewer `copilot` matches driver `githubCopilot`, and
+an `acpRegistry` provider whose ID is `acpRegistry_github_copilot`, with or
+without a `_<number>` suffix. It runs only when exactly one of them can run a
+child task. Otherwise it is skipped with a reason that lists the ones found.
+Other reviewers, and a copilot provider relabelled in T3, require an explicit
+provider instance.
 A leveled pin requires one matching model ID and a runnable account offering
 the requested `thought_level`. The pin `gemini-4-hydrogen-high` runs as
 `gemini-4-hydrogen` with `"options": {"thought_level": "high"}`, whatever label
