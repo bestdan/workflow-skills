@@ -2157,8 +2157,10 @@ class LocalTests(LocalCase):
         self.git("branch", "-f", "main", "HEAD")
         self.check("preflight-freshness", "FRESHNESS: stale refs=main", 1)
         self.config.unlink()
+        (self.repo / ".nojekyll").touch()
         reply = self.prepare("stop", "--local", options=("--reviewers", "codex"))
         self.assertIn("no change", reply["reason"])
+        self.assertIn(".nojekyll", reply["reason"])
         self.assertFalse(self.config.exists())
         self.assertFalse((self.home / ".claude").exists())
 

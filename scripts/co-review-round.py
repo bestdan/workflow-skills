@@ -824,8 +824,10 @@ def prepare_local(
         "base_branch": base,
     }
     # First, so that a tree with nothing to review raises no question.
+    left_out = placeholders_note(checkout)
     if not local_diff(checkout, base_sha).strip():
-        stop(f"the working tree holds no change against {base}")
+        more = f" ({left_out})" if left_out else ""
+        stop(f"the working tree holds no change against {base}{more}")
     attended = not resolved["flags"]["non_interactive"]
     _, warnings = preflight(args, pr, attended)
     if resolved.get("config") == "absent" and "action" in resolved:
@@ -841,11 +843,8 @@ def prepare_local(
         *(args, state, pr, config, diff),
         *("--local", f"--base-sha={base_sha}", f"--diff-lines={lines}"),
     )
-    listed = dispatch_script.untracked_entries(checkout)
-    kept = dispatch_script.untracked_files(checkout)
-    if set(listed) - set(kept):
-        left_out = ", ".join(sorted(set(listed) - set(kept)))
-        warnings.append(f"left out as empty hidden files: {left_out}")
+    if left_out:
+        warnings.append(left_out)
     finish_prepare(
         args,
         state,
@@ -857,6 +856,14 @@ def prepare_local(
         "this round reviews. Leave the working tree as it is until the reviews are "
         "collected.",
     )
+
+
+def placeholders_note(checkout: str) -> str:
+    """Name the untracked files that a local round leaves out, or ""."""
+    listed = set(dispatch_script.untracked_entries(checkout))
+    names = ", ".join(sorted(listed - set(dispatch_script.untracked_files(checkout))))
+    hint = "`git add` one of your own to have it reviewed"
+    return f"left out as empty hidden files: {names}. {hint}" if names else ""
 
 
 def local_repo(checkout: str) -> str:

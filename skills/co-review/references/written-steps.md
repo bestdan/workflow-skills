@@ -17,7 +17,7 @@ Take steps 1 to 3 below, [the bot wait](#the-bot-wait-and-the-prs-comments), the
 Take step 1. In place of steps 2 and 3, run the
 [pre-flights](#the-pre-flights) with `--mode local`, then read the change:
 
-**Local mode** (`--local`): `git diff <base>` (default `base = main`) for tracked changes, **plus** untracked files via `git ls-files --others --exclude-standard` so new files aren't missed (mind the merge-base caveat in the Flags section if `<base>` has advanced). No `gh` calls. There are no GitHub comments to reconcile.
+**Local mode** (`--local`): run `git merge-base <base> HEAD` (default `base = main`) as a call of its own, never with `$(...)`. Then run `git diff <the SHA it printed>` for tracked changes, **plus** `git ls-files --others --exclude-standard` for untracked files, so new files aren't missed. No `gh` calls. There are no GitHub comments to reconcile.
 
 Settle [the reviewers](#step-4-resolve-the-reviewers), take step 5 below, and
 continue in `SKILL.md` from step 6. Start the run record with its `--local` form
