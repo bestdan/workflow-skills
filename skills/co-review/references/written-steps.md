@@ -202,6 +202,29 @@ path, and stop after item 3: the zip has no recorder.
    [publication guards](pr-guards.md#review-publication), [stamp](stamping.md) and
    [status](status.md) rules. Continue at `SKILL.md` step 9.
 
+### Fix and finish
+
+This is what `co-review-round.py fix-check`, `push` and `close` do for the rounds
+`prepare` starts, in `SKILL.md` steps 9 to 12.
+
+1. **The overview verdict.** Pass step 9's array of `decoration` and `disposition`
+   on stdin to `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py" roll-up --stage 9`
+   and use its JSON verdict. Post mode adds `--post`; propose its `event`. Post,
+   GitHub Actions and chat-only rounds take no more of this list.
+2. **Before the first edit,** guard `fix` must pass. Pin its
+   [push target](pr-guards.md#push-and-recovery).
+3. **Before a later batch, and before staging,** run guard `fix --with-edits` with the
+   pinned target.
+4. **Before staging, after all approved fixes,** run
+   `"${CLAUDE_PLUGIN_ROOT}/scripts/tree-drift-guard.sh" snapshot "<FIX_SNAPSHOT>"` with
+   a temp path outside the worktree. Check its status and diff stats against the fix
+   list. Apply or drop missing fixes and refresh the evidence. Report capture errors.
+5. **After committing,** run guard `push` immediately before the approved push, and
+   follow [push and recovery](pr-guards.md#push-and-recovery).
+6. **Finish a default PR round** per [review publication](pr-guards.md#review-publication).
+   GitHub Actions rounds [finish their own way](pr-guards.md#github-actions). A local
+   round publishes nothing. Report failures on the reviewer line.
+
 ### The config folder
 
 The `dev_docs/co-review/` folder is git-ignored, so it lives only in the **main working tree** — a linked git worktree checks out tracked files only, so it never receives the config. Always resolve the config dir against the main working tree, not the current worktree, so every worktree shares one copy. Run

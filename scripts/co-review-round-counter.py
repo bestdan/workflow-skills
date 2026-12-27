@@ -47,7 +47,8 @@ launch      A co-review command that starts a CLI reviewer. Reported apart and
             left out of the per-round median.
 push        The `git push` calls in the window after the start, up to the first
             that ran without error. A push after the round's last closing step
-            is outside the window and is not counted.
+            is outside the window and is not counted. The command the PR guard
+            prints, which leases the branch's full ref, is itself a closing step.
 refused     A co-review command, push or `prepare` command that the harness or a
             hook stopped before it ran. Other refused calls in the window, such
             as a test run, are left out: the driver cannot remove them. A command
@@ -59,6 +60,8 @@ prepare     A refused call at or before the start that does what `prepare` does:
 trial       A co-review command that names no co-review script or file except
             those of the repo-access trial, which ended on 2026-12-25. The
             median is printed with and without them.
+
+A transcript deleted while the counter runs is skipped, and the report says how many.
 
 A resumed or forked session copies its history into a new transcript, so calls
 are counted once by tool-use ID.
@@ -117,6 +120,9 @@ PUSH_RE = re.compile(
     r"\bgit(?:\s+(?:-[Cc]\s+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'])+"
     r"|-(?![Cc]\s)[\w-]+(?:=\S+)?))*\s+push\b"
 )
+# The push that `coreview-pr-guard.py push` prints. The driver's `push` phase hands
+# it back, so it follows a closing step and may be a round's last.
+GUARD_PUSH_RE = re.compile(r"--force-with-lease=['\"]?refs/heads/")
 # coreview-dispatch.py's rendered line stamps <reviewer>.<run>.time and captures
 # to .out beside it; codex with repo access runs through its own script.
 LAUNCH_RE = re.compile(
@@ -132,6 +138,7 @@ DONE_LINE = re.compile(
 )
 INPUT_ERROR_RE = re.compile(r"^co-review-record-inputs(?:\.py)?: ", re.M)
 DRIVER_OK_RE = re.compile(r'"result":\s*"ok"')
+DRIVER_RUN_RE = re.compile(rf'"run_id":\s*"({RUN_ID})"')
 
 REFUSAL_PREFIXES = (
     ("PreToolUse:Bash hook", "hook"),
@@ -174,6 +181,7 @@ class FileResult(NamedTuple):
     completed: set[str]
     calls: dict[str, dict[str, Tally]]  # run ID -> tool-use ID -> tally
     bad_lines: int
+    gone: bool = False  # the transcript was deleted before it was read
 
 
 def result_text(content: Any) -> str:
@@ -304,6 +312,7 @@ def is_closing(call: Call) -> bool:
     command = call.command
     return bool(
         CLOSING_RE.search(command)
+        or (PUSH_RE.search(command) and GUARD_PUSH_RE.search(command))
         or driver_phases(call) & DRIVER_CLOSING
         or ("co-review-status.py" in command and not posts_pending(call))
         or ("co-review-record-inputs" in command and FINISH_RE.search(command))
@@ -379,6 +388,13 @@ def window(
 
 
 def count_file(path: Path) -> FileResult:
+    try:
+        return count_transcript(path)
+    except FileNotFoundError:
+        return FileResult(set(), set(), {}, bad_lines=0, gone=True)
+
+
+def count_transcript(path: Path) -> FileResult:
     empty = FileResult(started=set(), completed=set(), calls={}, bad_lines=0)
     if path.stat().st_size == 0:
         return empty
@@ -399,7 +415,12 @@ def count_file(path: Path) -> FileResult:
         started.update(begun)
         # A session that picks a round up names it in a driver phase, and that call
         # opens the round here even if it was refused.
-        named = RUN_ID_RE.findall(call.command) if driver_phases(call) else []
+        phases = driver_phases(call)
+        named = RUN_ID_RE.findall(call.command) if phases else []
+        if "next" in phases and not named:
+            # `next --pr` names the run it found only in its answer.
+            named = DRIVER_RUN_RE.findall(call.text) if "--pr" in call.command else []
+            named = named if len(named) == 1 else []
         for run in [*begun, *RESUMED_LINE.findall(call.text), *named]:
             if run not in seen:
                 seen.add(run)
@@ -494,6 +515,7 @@ def summarise(results: list[FileResult], since: str, until: str) -> dict[str, An
             "rounds": rounds_prepare_refused,
         },
         "unreadable_lines": sum(result.bad_lines for result in results),
+        "transcripts_gone": sum(result.gone for result in results),
     }
 
 
@@ -523,6 +545,7 @@ def render(summary: dict[str, Any]) -> str:
             f"({refused['share_of_rounds']:.0%}), {refused['commands']} refused "
             f"commands" + (f" ({sources})" if sources else ""),
             f"Transcript lines that could not be read: {summary['unreadable_lines']}",
+            f"Transcripts deleted before they were read: {summary['transcripts_gone']}",
         ]
     )
 
@@ -532,7 +555,12 @@ def transcripts(projects: Path, since: str) -> list[Path]:
     floor = dt.datetime.fromisoformat(since).replace(tzinfo=dt.timezone.utc).timestamp()
     found = []
     for path in projects.rglob("*.jsonl"):
-        stat = path.stat()
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            # Listed, so `count_file` can say that it went.
+            found.append((0, path))
+            continue
         if stat.st_mtime >= floor:
             found.append((stat.st_size, path))
     return [path for _, path in sorted(found, reverse=True)]

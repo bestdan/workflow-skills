@@ -17,7 +17,7 @@ contract with that parser. Change one only together with the other.
 ## When
 
 In a round `prepare` started, `co-review-round.py record` makes the step-8 stamp and
-returns its `summary`. The step-12 stamp is still yours, with that same summary.
+returns its `summary`, and `close` makes the step-12 stamp with that same summary.
 
 Stamp right after the recording call in step 8, in the default disposition,
 in [GitHub Actions mode](pr-guards.md#github-actions) with its extra pins,
@@ -100,6 +100,30 @@ head and summary, plus a JSON file holding one record. The script validates
 the record and keeps it in the same comment as a hidden block after the
 summary line. A commit status cannot carry it, because its description holds
 only 140 characters.
+
+In a round `prepare` started, `close` writes the files below, runs `finish`, stamps
+and carries. Give it one JSON file, whose values mean what the rest of this section
+says:
+
+```json
+{
+  "findings": [
+    {
+      "verdict": "medium",
+      "disposition": "deferred",
+      "decoration": "non-blocking"
+    }
+  ],
+  "recommendation": "no further round",
+  "consult_calls": [],
+  "verification_open": 0,
+  "post_release": 0,
+  "applied_behavioural": 0
+}
+```
+
+`applied_behavioural` is needed only with a fix commit. The commands below are for the
+[written steps](written-steps.md#fix-and-finish).
 
 After fixes and user answers, save the final findings array as
 `$HOME/.claude/co-review-input/record/<run_id>.final-findings.json`. Update the

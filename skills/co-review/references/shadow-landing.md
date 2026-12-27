@@ -8,6 +8,9 @@ Rollout step 2). It never merges.
 
 ## When
 
+In a round `prepare` started, `close` prints the command below when it applies, and
+says so when it does not.
+
 Last in step 12: after the evidence re-stamp and any `co-review-carry.py` call,
 so the lander judges the PR as this round leaves it. When the round pushed a fix
 that was not carried, the new head has no `co-review` success, and the comment

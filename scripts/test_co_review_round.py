@@ -50,7 +50,8 @@ if name == "pr view":
                         "--reason", "owner"], check=True, stdout=subprocess.DEVNULL)
     views = world["views"]
     fields = args[args.index("--json") + 1].split(",")
-    print(json.dumps({f: views[0].get(f) for f in fields}))
+    print(views[0][fields[0]] if "--jq" in args
+          else json.dumps({f: views[0].get(f) for f in fields}))
     if len(views) > 1:
         world["views"] = views[1:]
         (home / "world.json").write_text(json.dumps(world))
@@ -90,6 +91,10 @@ elif "--method" in args:
             {"context": "co-review", "state": "pending", "description": text}]
         (home / "world.json").write_text(json.dumps(world))
     print(json.dumps({"url": "https://api.example/status"}))
+elif name.startswith("api --paginate") and args[2].endswith("/statuses"):
+    print("success")
+elif "/compare/" in args[1]:
+    print(json.dumps(world["compare"]))
 elif name.startswith("api --paginate") and args[2].endswith("/timeline"):
     print('[{"event": "labeled"}]')
 elif re.search("/commits/[0-9a-f]+$", args[1]):
@@ -196,6 +201,7 @@ class RoundCase(unittest.TestCase):
             "lock_state": False,
             "abort_during_post": False,
             "abort_during_view": None,
+            "compare": {"ahead_by": 1, "behind_by": 0, "files": []},
         }
         if path.exists():
             state = json.loads(path.read_text())
@@ -614,7 +620,7 @@ class NextTests(RoundCase):
 
     def test_next_on_an_unknown_run_and_a_bad_id(self):
         self.next(RUN, "stop")
-        for argv in (["next", "--run", "../x"], ["next"], ["push", "--run", RUN]):
+        for argv in (["next", "--run", "../x"], ["next"], ["next", "--pr", "x"]):
             self.assertEqual(self.drive(*argv).returncode, 2)
 
 
@@ -1334,8 +1340,8 @@ class CollectGuardTests(CollectCase):
             self.assertEqual(self.drive(*run, *argv).returncode, 2)
 
 
-class RecordTests(CollectCase):
-    """`record`, from the reconciler's reply to the ledger, the stamp and the status."""
+class RecordCase(CollectCase):
+    """A round whose reviews are collected and whose reconciler has replied."""
 
     def setUp(self):
         super().setUp()
@@ -1383,6 +1389,10 @@ class RecordTests(CollectCase):
 
     def ledger_rows(self):
         return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+
+class RecordTests(RecordCase):
+    """`record`, from the reconciler's reply to the ledger, the stamp and the status."""
 
     def test_one_command_goes_from_verdicts_to_the_status(self):
         self.begin_record()
@@ -1570,6 +1580,332 @@ class RecordTests(CollectCase):
         run = ("record", "--run", self.run_id, "--child")
         for argv in ((*run, "../x"), (*run, self.AGENT, "--attempt", "0"), run[:-1]):
             self.assertEqual(self.drive(*argv).returncode, 2)
+
+
+class CloseCase(RecordCase):
+    """A graded round, with one high finding and one that is wrong."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin_record()
+        self.record("ok")
+        self.decided_file = self.home / "decisions.json"
+
+    def decide(self, high="fixed", decoration="non-blocking", **changes):
+        """Write the decisions, with the high finding's disposition."""
+        decided = {
+            "findings": [
+                {"verdict": "high", "disposition": high, "decoration": decoration},
+                {
+                    "verdict": "wrong",
+                    "disposition": "dropped",
+                    "decoration": "non-blocking",
+                },
+            ],
+            "recommendation": "no further round",
+            "consult_calls": [],
+            "verification_open": 0,
+            **({"applied_behavioural": 0} if high == "fixed" else {}),
+            **changes,
+        }
+        self.decided_file.write_text(json.dumps(decided))
+        return ("--decisions", str(self.decided_file))
+
+    def phase(self, name, result, *argv):
+        return self.answer(self.drive(name, "--run", self.run_id, *argv), result)
+
+    def live(self, head=None, **changes):
+        self.world(views=[{**self.view, "headRefOid": head or self.head, **changes}])
+
+    def commit(self):
+        (self.repo / "a.py").write_text("fixed = True\n")
+        self.git("add", "a.py")
+        self.git("commit", "-q", "-m", "Apply co-review fixes")
+        return self.git("rev-parse", "HEAD")
+
+    def pushed(self):
+        """A fix commit that `push` passed and the PR now has."""
+        self.phase("fix-check", "ok", *self.decide())
+        fix = self.commit()
+        self.phase("push", "ok")
+        self.live(fix)
+        return fix
+
+    def merge(self, *paths):
+        """Make `main` on the remote, squash-merged, with these files of the fix."""
+        remote = self.home / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("switch", "-q", "-c", "base", self.head)
+        if paths:
+            self.git("checkout", "-q", "topic", "--", *paths)
+            self.git("commit", "-q", "-m", "squashed")
+        self.git("push", "-q", str(remote), "HEAD:refs/heads/main")
+        self.git("switch", "-q", "topic")
+        git = shutil.which("git")
+        # The remote keeps its GitHub URL, which the guards read. Only a fetch, which
+        # would need the network, is sent to the local copy.
+        self.executable(
+            self.bin / "git",
+            f'#!/bin/sh\n[ "$1" = fetch ] && exec {git} '
+            f'-c "url.{remote}.insteadOf=https://github.com/{REPO}.git" "$@"\n'
+            f'exec {git} "$@"\n',
+        )
+
+    def outcome(self):
+        return self.saved(self.run_id)["outcome"]
+
+
+class CloseTests(CloseCase):
+    def test_a_round_with_a_fix_runs_to_its_end_on_the_driver(self):
+        reply = self.phase("fix-check", "ok", *self.decide())
+        self.assertEqual((reply["verdict"], reply["edit"]), ("pass", True))
+        self.assertEqual(reply["target"]["remote"], "origin")
+        (self.repo / "a.py").write_text("fixed = True\n")
+        reply = self.phase("fix-check", "ok", "--with-edits")
+        self.assertIn("?? a.py", reply["changes"])
+        self.assertIn(self.head, reply["next"])
+
+        self.assertIn("not committed", self.phase("push", "again")["reason"])
+        fix = self.commit()
+        reply = self.phase("push", "ok")
+        self.assertEqual(reply["fix_commit"], fix)
+        self.assertEqual(
+            shlex.split(reply["push"]),
+            [
+                *("git", "push", "--no-follow-tags"),
+                f"--force-with-lease=refs/heads/topic:{self.head}",
+                *("--", "origin", f"{fix}:refs/heads/topic"),
+            ],
+        )
+        self.assertIn(reply["push"], reply["next"])
+        self.assertNotIn("$", reply["next"])
+        self.assertIn(fix, self.phase("close", "again", *self.decide())["reason"])
+
+        self.live(fix)
+        reply = self.phase("close", "ok")
+        self.assertEqual(reply["written"]["carry"].split()[1], "carried")
+        reviewed, carried = self.stamps()[1:]
+        self.assertIn(f"head={self.head}", reviewed)
+        self.assertIn("co-review-evidence", reviewed)
+        self.assertIn(f"head={fix}", carried)
+        state, why = self.posted()[-1]
+        self.assertEqual((state, why[:12]), ("success", "carried from"))
+        self.assertIn("land-pr-shadow.sh", reply["next"])
+        self.assertEqual(len(self.ledger_rows()), 3)
+        self.assertEqual(self.outcome(), "completed")
+
+        # The round has ended: `close` says so again, and nothing else runs.
+        self.assertEqual(self.phase("close", "ok"), reply)
+        self.phase("close", "again", "--declined")
+        self.assertIn("ended", self.phase("push", "stop")["reason"])
+        self.assertIn("ended", self.phase("abort", "ok", "--reason", "x")["reason"])
+        self.assertIn("Nothing", self.phase("next", "ok")["next"])
+        self.assertEqual((len(self.stamps()), self.outcome()), (3, "completed"))
+
+    def test_a_round_with_nothing_to_fix_skips_the_checkout(self):
+        (self.repo / "mine.txt").write_text("the user's own work\n")
+        decided = self.decide("deferred")
+        reply = self.phase("fix-check", "ok", *decided)
+        self.assertEqual(
+            (reply["verdict"], reply["edit"]), ("pass with suggestions", False)
+        )
+        reply = self.phase("close", "ok", *decided)
+        self.assertIn("no fix commit", reply["written"]["carry"])
+        self.assertEqual(len(self.stamps()), 2)
+        self.assertEqual(self.outcome(), "completed")
+
+    def test_a_round_that_wants_another_is_not_carried(self):
+        self.pushed()
+        reply = self.phase("close", "ok", *self.decide(recommendation="another round"))
+        self.assertIn("refused", reply["written"]["carry"])
+        self.assertEqual(len(self.stamps()), 2)
+        self.assertEqual(self.posted()[-1][1], "2 reviewers ran")
+
+    def test_a_declined_round_publishes_nothing(self):
+        self.pushed()
+        reply = self.phase("close", "ok", "--declined")
+        self.assertNotIn("land-pr-shadow.sh", reply["next"])
+        self.assertEqual((len(self.stamps()), self.outcome()), (1, "declined"))
+        self.phase("close", "ok", "--declined")
+
+    def test_an_unattended_round_gets_no_shadow_landing(self):
+        state = self.saved(self.run_id)
+        state["args"]["interactive"] = False
+        self.state_file().write_text(json.dumps(state))
+        reply = self.phase("close", "ok", *self.decide("deferred"))
+        self.assertNotIn("land-pr-shadow.sh", reply["next"])
+
+    def test_a_write_that_failed_is_the_only_one_made_again(self):
+        self.pushed()
+        self.world(fail_stamp=True)
+        reply = self.phase("close", "again", *self.decide())
+        self.assertEqual(list(reply["failed"]), ["stamp"])
+        self.world(fail_stamp=False, fail_status=True)
+        reply = self.phase("close", "again")
+        self.assertEqual(list(reply["failed"]), ["carry"])
+        self.assertIn("502", reply["failed"]["carry"])
+        self.assertIsNone(self.outcome())
+        self.assertIn("close --run", self.phase("next", "ok")["next"])
+        stamps = len(self.stamps())
+        self.world(fail_status=False)
+        self.phase("close", "ok")
+        # Only the carry's own stamp, and not the reviewed head's.
+        self.assertEqual(len(self.stamps()), stamps + 1)
+        self.assertEqual(self.outcome(), "completed")
+
+    def test_decisions_that_do_not_fit_the_round_are_refused(self):
+        self.assertIn("no decisions", self.phase("close", "again")["reason"])
+        good = json.loads(Path(self.decide("deferred")[1]).read_text())
+        for changes, why in (
+            ({"findings": good["findings"][:1]}, '["high", "wrong"]'),
+            ({"recommendation": "maybe"}, "`recommendation`"),
+            ({"verification_open": True}, "`verification_open`"),
+            ({"consult_calls": None}, "`consult_calls`"),
+            ({"consult_calls": [{"confidence": 1}]}, "consult call"),
+            ({"typo": 1}, "unknown key typo"),
+        ):
+            with self.subTest(why=why):
+                reply = self.phase(
+                    "close", "again", *self.decide("deferred", **changes)
+                )
+                self.assertIn(why, reply["reason"])
+        self.assertIn(
+            "no fix commit", self.phase("close", "again", *self.decide())["reason"]
+        )
+        self.assertEqual((len(self.stamps()), self.outcome()), (1, None))
+        self.pushed()
+        reply = self.phase("close", "again", *self.decide("deferred"))
+        self.assertIn("no finding is marked", reply["reason"])
+        self.assertIn("applied_behavioural", reply["reason"])
+
+
+class FixGuardTests(CloseCase):
+    def test_sandbox_files_are_named_and_end_nothing(self):
+        self.phase("fix-check", "ok", *self.decide())
+        for name in ("fix-check", "push"):
+            if name == "push":
+                (self.repo / ".bashrc").unlink()
+                (self.repo / "real.txt").unlink()
+                self.commit()
+            (self.repo / ".bashrc").touch()
+            (self.repo / "real.txt").write_text("x")
+            with self.subTest(phase=name):
+                reply = self.phase(name, "again")
+                self.assertIn("Untracked and empty: .bashrc. ", reply["next"])
+                self.assertIn("?? real.txt", reply["next"])
+                self.assertIn("Never stage or delete", reply["next"])
+        self.assertIsNone(self.outcome())
+        (self.repo / ".bashrc").unlink()
+        self.assertNotIn("sandbox", self.phase("push", "again")["next"])
+
+    def test_nowhere_to_push_leaves_a_round_that_can_close(self):
+        self.git("config", "branch.topic.remote", "origin")
+        self.git("config", "branch.topic.merge", "refs/heads/other")
+        reply = self.phase("fix-check", "again", *self.decide())
+        self.assertIn("wrong-upstream", reply["reason"])
+        self.assertEqual(reply["verdict"], "pass")
+        self.phase("close", "ok", *self.decide("deferred"))
+
+    def test_the_fix_must_be_one_commit_on_the_reviewed_head(self):
+        self.commit()
+        self.assertIn("fix-check", self.phase("push", "again")["reason"])
+        self.git("reset", "-q", "--hard", self.head)
+        self.phase("fix-check", "ok")
+        self.commit()
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        self.assertIn("unexpected-fix", self.phase("push", "again")["reason"])
+        self.assertIn("push --run", self.phase("fix-check", "again")["next"])
+
+    def test_a_check_after_the_push_does_not_end_the_round(self):
+        fix = self.pushed()
+        for name in ("push", "fix-check"):
+            self.assertEqual(self.phase(name, "ok")["fix_commit"], fix)
+        self.phase("close", "ok", *self.decide())
+
+    def test_a_pr_that_moved_ends_the_round(self):
+        self.live("c" * 40)
+        self.assertIn("head-moved", self.phase("fix-check", "stop")["reason"])
+        self.assertEqual(self.outcome(), "aborted")
+
+    def test_grades_come_first(self):
+        self.begin(["codex"])
+        for name in ("fix-check", "push", "close"):
+            self.assertIn("record", self.phase(name, "again")["reason"])
+
+
+class LandedTests(CloseCase):
+    """A PR that merges around the push."""
+
+    def test_a_merge_before_the_push_hands_back_the_recovery(self):
+        self.phase("fix-check", "ok", *self.decide())
+        fix = self.commit()
+        self.live(state="MERGED")
+        reply = self.phase("push", "stop")
+        self.assertIn(f"git cherry-pick {fix}", reply["next"])
+        self.assertIn("-- origin refs/heads/main", reply["next"])
+        self.assertEqual(reply["fix_commit"], fix)
+
+    def test_a_merge_without_the_fix_hands_back_the_recovery(self):
+        fix = self.pushed()
+        self.merge()
+        self.live(state="MERGED")
+        reply = self.phase("close", "stop", *self.decide())
+        self.assertIn("without the fix", reply["reason"])
+        self.assertIn(f"git cherry-pick {fix}", reply["next"])
+        self.assertEqual(len(self.stamps()), 1)
+
+    def test_a_merge_with_the_fix_is_done_whatever_the_head_is_now(self):
+        self.pushed()
+        self.merge("a.py")
+        # The head moved too, and that alone would be a refusal.
+        self.live("c" * 40, state="MERGED")
+        reply = self.phase("close", "ok", *self.decide())
+        self.assertIn("main has the fix", reply["next"])
+        self.assertEqual((len(self.stamps()), self.outcome()), (1, "completed"))
+
+    def test_an_open_pr_with_another_head_is_refused(self):
+        self.pushed()
+        self.live("c" * 40)
+        self.assertIn(
+            "head-moved", self.phase("close", "stop", *self.decide())["reason"]
+        )
+        self.assertEqual(len(self.stamps()), 1)
+
+    def test_a_merge_with_nothing_to_fix_is_the_end(self):
+        self.live(state="MERGED")
+        reply = self.phase("close", "ok", *self.decide("deferred"))
+        self.assertIn("has merged", reply["next"])
+        self.assertEqual((len(self.stamps()), self.outcome()), (1, "completed"))
+
+
+class NextByPrTests(RoundCase):
+    def find(self, result, pr="7", cwd=None):
+        return self.answer(self.drive("next", "--pr", pr, cwd=cwd), result)
+
+    def change(self, run, name, **changes):
+        path = self.home / f".claude/co-review-input/record/{run}.inputs/{name}"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+
+    def test_the_one_unfinished_round_is_found_without_the_network(self):
+        self.assertIn("no unfinished", self.find("ok")["reason"])
+        run = self.prepare("ok", "7")["run_id"]
+        before = (self.home / "gh.log").read_text()
+        self.assertEqual(self.find("ok")["run_id"], run)
+        self.assertEqual(self.find("ok", URL, cwd=self.home)["run_id"], run)
+        self.assertEqual((self.home / "gh.log").read_text(), before)
+        for other in ("8", URL.replace("demo", "else")):
+            self.assertIn("no unfinished", self.find("ok", other)["reason"])
+        self.change(run, "round.json", outcome="completed")
+        self.assertIn("no unfinished", self.find("ok")["reason"])
+
+    def test_several_rounds_are_asked_about(self):
+        runs = {self.prepare("ok", "7")["run_id"] for _ in range(2)}
+        self.assertEqual({r["run_id"] for r in self.find("ask")["rounds"]}, runs)
+
+    def test_a_round_from_another_version_is_only_listed(self):
+        run = self.prepare("ok", "7")["run_id"]
+        self.change(run, "meta.json", co_review_version="0.0.1")
+        self.assertEqual(self.find("ok")["other_versions"], [run])
 
 
 class SaveReplyTests(RoundCase):

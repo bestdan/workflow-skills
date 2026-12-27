@@ -552,7 +552,7 @@ class SkillGuardTests(unittest.TestCase):
         self.assertRegex(
             scope.group(),
             r"dispatch` with the pinned head and base after the bot wait, "
-            r"even if step 5 launched nobody\. Stop on failure\.",
+            r"even if step 5 launched nobody, and stop on failure\.",
         )
         self.assertIn(
             'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"', scope.group()
@@ -583,8 +583,8 @@ class SkillGuardTests(unittest.TestCase):
         self.assertRegex(
             step.group(),
             r"If the user declines publication, end with the chat summary and skip "
-            r"final evidence, re-stamping, carry and shadow landing.*"
-            r"Finish default PR rounds",
+            r"final evidence, re-stamping, carry and shadow landing(?s:.*)"
+            r"Finish default PR rounds(?s:.*)`--declined`",
         )
         self.assertRegex(
             step.group(),
