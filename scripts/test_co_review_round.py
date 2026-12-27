@@ -1744,6 +1744,15 @@ class CloseTests(CloseCase):
         reply = self.phase("close", "again", "--declined")
         self.assertIn("already on the PR", reply["reason"])
 
+    def test_a_round_whose_stamp_failed_can_still_be_declined(self):
+        self.pushed()
+        self.world(fail_stamp=True)
+        self.phase("close", "again", *self.decide())
+        self.assertIn(
+            "Nothing was published", self.phase("close", "ok", "--declined")["next"]
+        )
+        self.assertEqual(self.outcome(), "declined")
+
     def test_an_unattended_round_gets_no_shadow_landing(self):
         state = self.saved(self.run_id)
         state["args"]["interactive"] = False
@@ -1885,6 +1894,15 @@ class FixGuardTests(CloseCase):
         reply = self.phase("close", "again", "--declined")
         self.assertIn("already on the PR", reply["reason"])
 
+    def test_a_real_file_is_not_called_empty_from_a_subfolder(self):
+        (self.repo / ".env").write_text("x")
+        below = self.repo / "below"
+        below.mkdir()
+        done = self.drive("fix-check", "--run", self.run_id, cwd=below)
+        reply = self.answer(done, "again")
+        self.assertIn("?? .env", reply["next"])
+        self.assertNotIn("sandbox", reply["next"])
+
     def test_a_folder_is_not_taken_for_a_sandbox_file(self):
         nested = self.repo / ".nested"
         nested.mkdir()
@@ -2015,6 +2033,10 @@ class NextByPrTests(RoundCase):
             self.assertIn("no unfinished", self.find("ok", other)["reason"])
         self.change(run, "round.json", outcome="completed")
         self.assertIn("no unfinished", self.find("ok")["reason"])
+
+    def test_a_number_needs_a_checkout_to_name_its_repo(self):
+        self.prepare("ok", "7")
+        self.assertIn("no GitHub remote", self.find("again", cwd=self.home)["reason"])
 
     def test_several_rounds_are_asked_about(self):
         runs = {self.prepare("ok", "7")["run_id"] for _ in range(2)}

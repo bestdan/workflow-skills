@@ -920,6 +920,11 @@ def find_round(given: str) -> Tuple[str, Dict[str, Any]]:
     number = url[2] if url else given
     # The checkout's own remotes, so that this phase never needs the network.
     repos = [url[1]] if url else list(github_remotes().values())
+    if not repos:
+        again(
+            "this folder has no GitHub remote, so a PR number names no repo",
+            "Run the same command from the PR's checkout, or give --pr the PR's URL.",
+        )
     wanted = {repo.lower() for repo in repos}
     version = record.plugin_version(SCRIPTS.parent)
     found: List[Dict[str, Any]] = []
@@ -1458,8 +1463,10 @@ def dirt() -> str:
     # A renamed file's old name follows as an entry of its own.
     changed = [entry for entry in entries.split("\0") if entry]
     empty = []
+    # `git status` names files from the top of the checkout, wherever it runs.
+    top = text(["git", "rev-parse", "--show-toplevel"])[1]
     for entry in changed:
-        path = Path(entry[3:])
+        path = Path(top, entry[3:])
         if entry.startswith("?? ") and path.name.startswith("."):
             # A placeholder is an empty file, or a device such as /dev/null. One can go
             # at any moment. A folder that git lists holds something, so it has a size.
@@ -3231,7 +3238,7 @@ def close_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
             kept = {"decisions": decisions, "done": {}}
     if decisions is not None:
         # Before anything can ask for a rerun, which then need not name the file.
-        save_fields(run_id, close=kept, stamped=True)
+        save_fields(run_id, close=kept)
     already = (
         "The evidence was already on the PR, and nothing more was published."
         if stamped_before
@@ -3440,7 +3447,7 @@ def publish(
             # The carry moves this record, so it waits for it.
             return {"stamp": last_line(err) or f"co-review-stamp.py exited {code}"}
         done["stamp"] = " ".join(filter(None, (last_line(out), last_line(err))))
-        save_fields(run_id, close=kept)
+        save_fields(run_id, close=kept, stamped=True)
     preview = lines["CARRY"]
     if preview.startswith("CARRY: error"):
         return {"carry": preview.partition("reason=")[2]}
