@@ -219,5 +219,5 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
 # rubric, then both conventions in order, then the diff); this holds the wiring.
 @test "the reviewer input is built with the conventions" {
   assert_doc_contains "$REPO_ROOT/scripts/coreview-dispatch.py" 'coreview-conventions.sh'
-  assert_doc_contains "$SKILL/SKILL.md" 'scripts/coreview-dispatch.py" input'
+  assert_doc_contains "$SKILL/references/written-steps.md" 'scripts/coreview-dispatch.py" input'
 }

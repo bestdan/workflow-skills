@@ -497,7 +497,7 @@ fi
 # SKILL.md's allowed-tools front-matter self-grants the pre-flight — so it is
 # excluded from the count. This mirrors coreview-rule-drift.py itself, which
 # only treats a string inside a ```json fence as a rule.
-for doc in "$ROOT/skills/co-review/SKILL.md" "$ROOT/commands/doctor.md"; do
+for doc in "$ROOT/skills/co-review/references/written-steps.md" "$ROOT/commands/doctor.md"; do
   calls=$(grep 'coreview-rule-drift\.py' "$doc" | grep -vc 'Bash(')
   flagged=$(grep -A2 'coreview-rule-drift\.py' "$doc" \
     | grep -c -- '--plugin-root "${CLAUDE_PLUGIN_ROOT}"')

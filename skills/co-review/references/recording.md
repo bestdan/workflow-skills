@@ -143,7 +143,7 @@ transcript; subtract.
 
 A path named only for the agent is the same file for **every** co-review run
 on the machine, in any repo and any session. That is why the reviewer input carries the
-run id, and why a fixed `<INPUT>` is held under a lock (SKILL.md, **Reviewer input and commands**). A stamp file
+run id, and why a fixed `<INPUT>` is held under a lock ([written steps](written-steps.md#step-5-start-the-reviewers), **Reviewer input and commands**). A stamp file
 named only for the agent would be shared the same way: a second run's start
 stamp truncates it and its end stamp appends to it, while the first run is
 still waiting. The

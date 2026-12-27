@@ -20,6 +20,13 @@ Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
 (true when more model IDs may exist). A host without a catalog passes `--no-catalog` in place of `--capabilities` and
 `--catalog`; an unverified `ok` permits an attempt with the returned pin.
 
+For a round that `prepare` started, `co-review-round.py launch` makes the calls in
+the next two sections. Give it `--route` and the host's catalog, saved to a file as
+`--catalog`, or `--no-catalog`. It asks for a lookup or an approval when it needs one,
+and each entry it returns names the command to run if the host refuses that launch.
+For a reviewer whose driver has no mapping, such as `copilot` on T3, name the account
+with `--provider-instance <reviewer>=<id>`.
+
 ## Selecting and dispatching reviewers
 
 First-time discovery (`config: absent`) has no `reviewers` yet: probe each known
@@ -105,7 +112,7 @@ output, and record `timed-out` with a reason.
 
 ## Saving a hosted reply
 
-Put this alone on a line in every hosted reviewer's launch prompt. `<name>` is its
+`launch` puts this in each `prompt` it returns. Otherwise put it alone on a line in every hosted reviewer's launch prompt. `<name>` is its
 config name, and `attempt` goes up by one each time you launch that reviewer again:
 
 ```

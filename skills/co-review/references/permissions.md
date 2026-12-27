@@ -29,7 +29,7 @@ The reviewer command is **invariant**: everything that varies per PR (the diff a
 
 A settings rule cannot do this. The matcher compares a prefix rule only up to a whole shell token, and the quoted script path is one token that includes the version (`"…/workflow-skills/2.70.4/scripts/preflight-cwd.sh"`). A rule that stops above the version segment matches nothing, with or without the opening quote; only a rule naming the full path does, and that dies at the next release. Measured with `claude -p --permission-mode default` and one rule at a time: `Bash("…/ws/ws/:*)` and `Bash(…/ws/ws/:*)` were denied, `Bash("…/ws/ws/1.0/scripts/x.sh":*)` was allowed. If your settings still carry a `…/workflow-skills/workflow-skills/:*` rule, delete it; it has never fired, and the drift checker reports it DEAD.
 
-**The driver's rule covers its status posts.** `co-review-round.py prepare` posts the pending `co-review` status and `abort` posts a failure, both behind the PR guard, so a settings rule for the driver approves those posts too.
+**The driver's rule covers its status posts.** `co-review-round.py prepare` posts the pending `co-review` status and `abort`, or a `launch` that ends the round, posts a failure, all behind the PR guard, so a settings rule for the driver approves those posts too.
 
 <a id="pr-review-comments-outside-a-skill"></a>
 

@@ -182,6 +182,14 @@ unfinished run for that repo and PR; if there is more than one, it lists them an
 asks. It waits for PR 7 because until then the written steps finish rounds
 without telling the driver, so finished rounds would look unfinished.
 
+**What PR 4 settled.** Every PR round waits for the same bot, so `launch` always
+plans it and takes no bot argument. `launch` returns `again`, not `stop`, for what the
+agent can put right: a guard that could not read the PR, the wrong checkout, or, when
+the user is there, a dirty or moved one. A hosted launch's opening stamp comes before
+the launch, so `--rejected` and `--failed` remove it, and are refused once the reviewer
+has output. A rerun after `launch` finished checks the live PR only while something is
+left to start.
+
 The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
 then. If the session is lost before that, the agent finds the
 child in its host's list or starts that reviewer again.

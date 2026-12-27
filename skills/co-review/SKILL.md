@@ -91,11 +91,9 @@ A built-in agent may be written as a bare string (`- copilot`) or, to set its `-
 
 **Resolution** is `scripts/co-review-args.py`, which `prepare` runs. Each reviewer it lists is `builtin`, run silently, or `custom` (untrusted, see the safety note below), whose `approved: false` means confirm the exact command first. Note every `ignored` entry in the run summary. `config: empty` is the user's remembered "none": never re-ask it.
 
-**Choose the dispatch route before detection.** When the host launches reviewers, select them per [the active route](references/routes.md) in every mode, including first-time discovery and `cheap-single`. PATH, CLI auth and command probes below apply only to CLI dispatch and its `cli` list.
+**Detection, gates, input and commands** are `launch`'s work in step 4. Rounds it does not cover do them [by hand](references/written-steps.md#step-5-start-the-reviewers).
 
-**CLI detection:** the known default list is `codex`, `agy`, `copilot`, `crush`, and `grok`. Probe each with `command -v`. The config may also name agents that aren't on the default list, supplying a `command:` for how to invoke them.
-
-**Built-in reviewer files.** Each built-in reviewer's full playbook — auth/availability quirks, what its pre-flight gate checks, driving rules, the shape of its rendered command, and permission allow-rule(s) — lives in its own file under [`reviewers/`](reviewers/). **Before dispatching a reviewer, read its file** and follow it. Load only the files for the reviewers that survive config resolution + PATH probe (+ auth probe), so a run pays for only the reviewers it actually uses:
+**Built-in reviewer files.** Each built-in reviewer's full playbook — auth/availability quirks, what its pre-flight gate checks, driving rules, the shape of its rendered command, and permission allow-rule(s) — lives in its own file under [`reviewers/`](reviewers/). **Before dispatching a reviewer, read its file** and follow it. Load only the files for the reviewers that will run, so a run pays for only those:
 
 | Reviewer  | Voice         | Cloud (needs login + network)? | Pre-flight gate                  | Playbook                                       |
 | --------- | ------------- | ------------------------------ | -------------------------------- | ---------------------------------------------- |
@@ -106,50 +104,7 @@ A built-in agent may be written as a bare string (`- copilot`) or, to set its `-
 | `grok`    | xAI           | yes — xAI                      | telemetry pin + version gate     | [`reviewers/grok.md`](reviewers/grok.md)       |
 | `book`    | Book rules    | no — a bundled subagent        | `the-book --version` (cli probe) | [`reviewers/book.md`](reviewers/book.md)       |
 
-All six are **advisory-only** and must pass through the reconciler; a missing, unauthenticated, or failing reviewer is always noted and skipped, **never fatal**. The four cloud reviewers run **unsandboxed** in the Bash tool (they need network; `crush` also needs to write its own data directory). Everything they share — the pre-flight gates, and the input and commands `coreview-dispatch.py` builds — is documented below; the shared permission rules live in [`references/permissions.md`](references/permissions.md).
-
-**Pre-flight gates.** For ordinary CLI agy, the command renderer checks the model roster instead (see [agy](reviewers/agy.md)). Before any other CLI dispatch, run the reviewer's gate, unsandboxed (the `agy` probe needs network): `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-gate.py" pre <agent>`. It prints `GATE: pass …` (exit 0) or `GATE: skip … reason=<text>` (exit 1). Dispatch only the reviewers that passed; a skip is noted on the reviewer line with its reason, never fatal. Which reviewer gets which gate, and why, is in the script's header and the table above. A pass is not a passing dispatch: `copilot` has no gate at all, so its auth failures are caught from output by `classify` in step 5.
-
-**Pre-flight allow-rule check.** An auth probe answers "can this reviewer log
-in?", not "will its dispatch be approved?" — and the second failure is the
-quieter one: an unapproved command is **denied** under `--non-interactive`, not
-queued, so the reviewer vanishes from the run summary with nothing logged.
-Alongside the gates, run:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-rule-drift.py" \
-  --plugin-root "${CLAUDE_PLUGIN_ROOT}" --json
-```
-
-The skill grants its own pre-flight via the `allowed-tools` entry above (if it still prompts, a `deny`/`ask` rule or a `PreToolUse` rewriter overrode the grant).
-
-Pass `--plugin-root` explicitly to give the script the installed plugin path,
-because the skill interpolates `${CLAUDE_PLUGIN_ROOT}` without exporting it to Bash.
-
-It is read-only and costs milliseconds. Exit `1` means at least one configured
-reviewer, or the shared rules, has a missing rule; **do not skip any reviewer on
-this signal** — the check is a heuristic over settings files it may not have all
-of, so let the dispatch decide. Instead, note a reviewer's finding beside that
-reviewer and a shared-rule finding once on the reviewer line, so a reviewer
-that then produces nothing is explained rather than silently absent. Dead rules alone exit `0` with `stale: true`: they deny
-nothing, so note once in the run summary that they can be deleted when convenient (`/doctor` lists them). Exit `2` means the check itself could not run
-(usually an unresolvable `${CLAUDE_PLUGIN_ROOT}`); note it and carry on — this is
-advisory, never fatal. `/doctor`'s Check 7 runs the same script and owns the full
-classification and repair guidance; see `commands/doctor.md`.
-
-Run the gates before dispatch and use their live results.
-
-**Reviewer input and commands.** A reviewer reads one input file (codex also reads a repo you [opted in](reviewers/codex.md#repo-access)): `review_prompt.md`, the review conventions from the installed [`agent-guidance`](https://github.com/bestdan/agent-guidance) plugin (`writing_about_code.md`, then `reviewing.md`), any reviewer-specific requests, and the diff with generated files stubbed ([`references/generated-files.md`](references/generated-files.md)). `scripts/coreview-dispatch.py` builds it once per run and renders each reviewer's command (contract: its header).
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py" input (--pr <n> --repo <owner>/<name> | --local [--base <base>]) --head <full sha> --run <run_id> [--raw "<RAW>"] [--config "<config>"] [--root "<checkout>"] [--requests <reviewer>=<file>]...
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py" command <reviewer> --input "<input>" --run <run_id> [--route <route>] [--model <model>] [--json]
-```
-
-- **`input`** runs unsandboxed in PR mode, since it calls `gh`. `--head` is `headRefOid` in full (`git rev-parse HEAD` under `--local`); a short id is refused, and a PR head that moves during the fetch exits `4`. In PR modes use `--raw` with step 3's saved diff. `<config>` and `<checkout>` are what [`references/complexity.md`](references/complexity.md) passes `pr-complexity.py`; drop `--root` under `--post` and in the read-only fallback, where the checkout is not the PR's head. Exit `0` prints JSON: `input`, `inputs.<reviewer>` for each reviewer given `--requests`, `raw`, `reviewer_diff`, `omitted` and `conventions`. Exit `3` (empty diff) or `4` → dispatch no local reviewer, record each as ➖ skipped with the stderr line, and carry on.
-- **`conventions.status`** `attached` with a `note` (an older install ships one file) → carry the `note` onto section 1's reviewer line. `absent` → record `conventions ➖ not attached — <note>` on section 1's reviewer line. `misconfigured` (`AGENT_GUIDANCE_DIR` names no plugin root) → interactively, stop and show the `note` before dispatching; under `--non-interactive`, dispatch and record `conventions ➖ not attached — AGENT_GUIDANCE_DIR is set but is not a plugin root`.
-- **`command`** renders built-ins only. For CLI agy, render unsandboxed with `--json` and use its `command`. Other CLI reviewers print the shell line directly. Run the line **as printed**, in one Bash call, unsandboxed and backgrounded (`run_in_background: true`). Each reviewer's tail is its playbook's exact-match allow-rule byte for byte, so an edited line is denied, silently under `--non-interactive`. The line stamps `$HOME/.claude/co-review-input/<reviewer>.<run_id>.time` and captures to `<reviewer>.<run_id>.out` beside it. `<NEUTRAL>` and the fixed `<INPUT>` come from one coherent rule of the operator's own `~/.claude/settings.json`, never a git checkout, else the script's defaults. `agy` and `grok` copy the input to that fixed path under `coreview-input-lock.py`; when another run holds it past ten minutes, the lock prints `coreview-input-lock: … skip this reviewer` on the call's stderr and the reviewer never starts. On a host route it prints JSON saying who launches it ([`references/routes.md`](references/routes.md)), and exit `3` skips host-managed `grok` or CLI agy when no roster-checked model can be selected. Exit `2` refuses `book`, custom agents, unsafe values and conflicting rules.
-- After custom command approval, run `date +%s > "<T>"; (`, then the exact approved bytes on their own lines, then `) > "<O>" 2>&1 < "<input>"; date +%s >> "<T>"` on a fresh line, in one Bash call. Classify `<T>` and `<O>` (`<name>.<run_id>.time` and `.out`).
+All six are **advisory-only** and must pass through the reconciler; a missing, unauthenticated, or failing reviewer is always noted and skipped, **never fatal**. The four cloud reviewers run **unsandboxed** in the Bash tool (they need network; `crush` also needs to write its own data directory). The shared permission rules live in [`references/permissions.md`](references/permissions.md).
 
 > **Long reviews.** Wait on the dispatch's background task, never on its files, then classify it (step 5). `classify` reads the stamps and prints `pending` until the closing one lands, and refuses output written before the dispatch began. `review_prompt.md` requires a terminal `REVIEW_COMPLETE: PASS` / `REVIEW_COMPLETE: FINDINGS` line: output without one is **incomplete, not PASS**, noted and never fatal ([`references/recording.md`](references/recording.md#why-the-stamp-file-carries-the-run-id)).
 
@@ -256,13 +211,22 @@ label is the only signal of how hard each finding is meant to land.
    - **After the wait:** `gh pr view <n> --repo <owner>/<name> --json reviews,comments`.
    - **After the wait:** `gh api repos/<owner>/<name>/pulls/<n>/comments` for inline review comments (top-level `comments` from `gh pr view` does not include inline diff comments). Never re-derive the repo from `cwd`.
 
-4. **Resolve local reviewers.** Use `prepare`'s `reviewers`, `select` and `ignored`, or those of the written steps. No reviewers (`--remote`, or `config: empty`) → continue Claude-only. `select: first-available` (cheap-single) → select the first available one in list order and skip all others: on a host-managed route that is `co-review-route.py select`'s `selected` ([`references/routes.md`](references/routes.md)), otherwise [CLI detection](#local-reviewers). Run the ones that are available and pass their gates (Claude-only if none), confirming each unapproved `custom` one first, and note which will run.
+4. **Launch the local reviewers.** After the bot wait, run this unsandboxed, even with no reviewers. Rounds on the [written steps](references/written-steps.md#step-5-start-the-reviewers) take steps 4 and 5 there instead.
 
-5. **Dispatch local-agent reviews** (if any) **in parallel.** In the plugin, save the reviewer plan before launching local reviewers. Join the review dispatches through their hosts before classification. Follow [recording](references/recording.md#reviewer-completion) for dispositions, timeouts and blind label mappings. Read each [reviewer playbook](reviewers/) first. Host-managed launches follow [routes](references/routes.md) and skip Grok. Run CLI gates first and dispatch only on `GATE: pass`, except ordinary CLI AgY. For ordinary CLI AgY, use the [roster check and approved fallback](reviewers/agy.md), and record the returned actual model for a classified `ran`. Use `coreview-dispatch.py input` once, then `command` per built-in reviewer with its route. Custom commands require approval, including preapproval under `--non-interactive`.
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" launch --run <run_id> --route <cli, or the host's route> [--catalog <the host's listing, saved to a file>]
+   ```
 
-   In PR modes, pass step 3’s saved diff to `input --raw <RAW>`, and re-run guard `dispatch` after input preparation and reviewer gates, immediately before starting reviewers. Stop on failure.
+   [Routes](references/routes.md) says which route is yours. As in step 2, do what `next` says until `result` is `ok`: `launch` keeps each answer, so a rerun adds only the new one. A `stop` has already aborted the round. `ok` returns `launches`, `skipped`, `warnings`, `conventions`, `complexity` and `omitted` (the evidence record's `generated_omitted`). Put each skip with its reason, each warning, and any `conventions` status other than `attached` on the summary's reviewer line; a `note` goes there too.
 
-6. **Assess scope first.** In PR modes, re-run guard `dispatch` with the pinned head and base after the bot wait, even if step 5 launched nobody. Stop on failure. In every mode, score the review input before reviewing lines with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"` as [documented](references/complexity.md). Open the summary with its two report lines and use the reference's thresholds to judge the signals below. After step 7, fill the **Coverage** line per [`references/coverage.md`](references/coverage.md). Don't flag every multi-file change. Signals that justify a split call:
+5. **Start every launch in parallel**, after reading its [playbook](reviewers/). By `how`:
+   - `cli`: run `command` **as printed**, in one Bash call, unsandboxed and with `run_in_background: true`. An edited line matches no approval rule.
+   - `host`: run `stamp_first`, then give the host `prompt`, `model`, and any `options` and `provider_instance`, as a read-only review.
+   - `subagent`: run `stamp_first`, then start `subagent_type` in the background with `prompt`.
+
+   If the host or a permission check refuses a launch, run the command in its `if_refused`, or `if_model_unavailable` when that is the host's answer. An entry with neither has failed. To see what is left to start, run `launch --run <run_id>` again: it gives no line for a reviewer that has started. Never start one twice. Join the reviewers through their hosts, save hosted replies with [`save-reply`](references/routes.md#saving-a-hosted-reply), then classify and record each, and the bot, as [recording](references/recording.md#reviewer-completion) says. An entry's `record_with` goes on that reviewer's record command.
+
+6. **Assess scope first.** `launch` has already run this guard and scored the change: use its `complexity`. Other rounds do both here. In PR modes, re-run guard `dispatch` with the pinned head and base after the bot wait, even if step 5 launched nobody. Stop on failure. In every mode, score the review input before reviewing lines with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"` as [documented](references/complexity.md). Open the summary with its two report lines and use the reference's thresholds to judge the signals below. After step 7, fill the **Coverage** line per [`references/coverage.md`](references/coverage.md). Don't flag every multi-file change. Signals that justify a split call:
    - Multiple unrelated concerns in one diff (e.g., a refactor + a feature + a config change).
    - Distinct logical units that could land independently without breaking each other.
    - A reviewer realistically cannot hold the whole change in their head.
