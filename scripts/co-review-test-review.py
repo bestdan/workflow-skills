@@ -296,9 +296,13 @@ def variables(work: Path, plan: Dict[str, Any]) -> Dict[str, str]:
         "COMMIT": plan["commit"],
         "BASE_BRANCH": plan["base_branch"],
     }
-    for name, check in plan.get("checks", {}).items():
+    ended = plan.get("checks", {})
+    for name in plan["rules"]["checks"]:
         key = re.sub(r"\W", "_", name, flags=re.ASCII).upper()
-        named[f"CHECK_{key}"] = str(check["conclusion"])
+        # Never unset: an unquoted empty value would drop out of the command.
+        named[f"CHECK_{key}"] = (
+            str(ended[name]["conclusion"]) if name in ended else "pending"
+        )
     return {f"TEST_REVIEW_{key}": value for key, value in named.items()}
 
 

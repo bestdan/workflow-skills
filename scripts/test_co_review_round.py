@@ -2193,6 +2193,7 @@ class TestReviewCase(CloseCase):
     try:
         said = pathlib.Path(given["RESULT"]).read_text()
     except OSError:
+        assert given["CHECK_LOST_CHECKS"] == "pending", given
         sys.exit("broken" if pathlib.Path("broken").exists() else 2)
     saved = pathlib.Path(given["FILES"], "lost", "lost.json").read_text()
     assert saved == given["CHECK_LOST_CHECKS"] == "failure", (saved, given)

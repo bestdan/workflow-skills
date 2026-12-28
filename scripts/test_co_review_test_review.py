@@ -68,7 +68,7 @@ class CommandTests(unittest.TestCase):
             (self.work / name).mkdir()
 
     def plan(self, **rules):
-        given = {"judge": "true", "judge_minutes": 1, **rules}
+        given = {"judge": "true", "judge_minutes": 1, "checks": [], **rules}
         return {"rules": given, "commit": "c", "base_branch": "main", "checks": {}}
 
     def quietly(self, call, *args):

@@ -5037,7 +5037,9 @@ def start_step(run_id: str, work: Path, reason: Optional[str] = None) -> NoRetur
         reason=reason or "the copies are ready",
         next="Run this as you would run the project's own tests, under your sandbox and "
         "approvals and with a ten-minute limit or in the background, because it runs "
-        f"the repository's commands: {line} Whatever it prints, then run this "
+        f"the repository's commands: {line} It installs dependencies and runs no planted "
+        "bug, so if your sandbox stops the install, run it again as you would install the "
+        "project's dependencies. Whatever it prints, then run this "
         f"unsandboxed: {test_review_line(run_id)} If the first is refused, run the "
         f"second with --failed 'the setup was refused'.",
     )

@@ -80,14 +80,14 @@ Both commands run with `bash -c` from the root of a copy. `judge` runs in a copy
 PR's head, where `origin/<base branch>` and `origin/<default branch>` are refs. They get
 `PATH`, `HOME`, `TMPDIR`, the locale, `USER` and `SHELL`, and:
 
-| Variable                   | Holds                                                                        |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `TEST_REVIEW_RESULT`       | The result's file. It does not exist when `start` runs the judge             |
-| `TEST_REVIEW_FILES`        | A folder with one folder for each artifact, by its name                      |
-| `TEST_REVIEW_OLD`          | The old version, where the PR starts from its base branch                    |
-| `TEST_REVIEW_COMMIT`       | The commit under review                                                      |
-| `TEST_REVIEW_BASE_BRANCH`  | The branch that the PR goes into                                             |
-| `TEST_REVIEW_CHECK_<NAME>` | How each check ended, such as `failure`. `unit-mutants` gives `UNIT_MUTANTS` |
+| Variable                   | Holds                                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `TEST_REVIEW_RESULT`       | The result's file. It does not exist when `start` runs the judge                                                       |
+| `TEST_REVIEW_FILES`        | A folder with one folder for each artifact, by its name                                                                |
+| `TEST_REVIEW_OLD`          | The old version, where the PR starts from its base branch                                                              |
+| `TEST_REVIEW_COMMIT`       | The commit under review                                                                                                |
+| `TEST_REVIEW_BASE_BRANCH`  | The branch that the PR goes into                                                                                       |
+| `TEST_REVIEW_CHECK_<NAME>` | How each check ended, such as `failure`, or `pending` when `start` runs the judge. `unit-mutants` gives `UNIT_MUTANTS` |
 
 The judge ends with one of these. Anything else, or running out of time, is `not done`.
 
@@ -120,7 +120,9 @@ bugs. So:
 
 - **The driver never runs any of it.** It has the network and the user's sign-ins. You
   run `start` and `check` as you would the project's tests, under the harness's sandbox
-  and approvals. The skill's own grants leave that script out.
+  and approvals. The skill's own grants leave that script out. `setup` can need the
+  network or a package store that the sandbox refuses. `start` runs no planted bug, so it
+  can run again the way you install the project's dependencies. Keep `check` inside.
 - **No token is in the environment** of `setup` or `judge`.
 - **A run that hangs is stopped** at its limit, with every process in its group.
 - **The sandbox is the only wall.** Without one, that code can read the user's files and
