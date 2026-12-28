@@ -117,6 +117,17 @@ class Base(unittest.TestCase):
         path.write_text("#!/usr/bin/env bash\n" + body)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
+    def make_setgid(self, path):
+        # A directory under macOS's /tmp has group wheel, and chmod drops
+        # setgid without an error when the caller is not in the group.
+        os.chown(path, -1, os.getegid())
+        path.chmod(0o2775)
+        self.assertEqual(
+            stat.S_IMODE(path.stat().st_mode),
+            0o2775,
+            "setgid did not stick: the macOS sandbox drops it, so run unsandboxed",
+        )
+
     def run_script(self, *args, cwd=None):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
@@ -890,7 +901,7 @@ class CommandRuns(Base):
             )
             self.assertEqual((self.dir / "earlier.out").read_text(), "EARLIER\n")
         # A shared (setgid) default was made on purpose: refused, unchanged.
-        self.dir.chmod(0o2775)
+        self.make_setgid(self.dir)
         p = self.run_script(
             "command", "codex", "--input", str(self.write_input()), "--run", "R1"
         )
@@ -921,7 +932,7 @@ class CommandRuns(Base):
         base.mkdir()
         shared = base / "shared"
         shared.mkdir()
-        shared.chmod(0o2775)
+        self.make_setgid(shared)
         (shared / "theirs.txt").write_text("THEIRS\n")
         broad = base / "broad"
         broad.mkdir()
@@ -1524,9 +1535,10 @@ class CodexEffort(Base):
 
     def test_codex_effort_from_the_catalog_run_in_the_home(self):
         self.assertEqual(self.effort(), "cat")  # no config.toml at all
+        # $PWD is the resolved path: macOS's temp dirs are behind a symlink.
         self.assertEqual(
             self.calls.read_text().splitlines(),
-            [f"{self.codex_home}|{self.codex_home}"],
+            [f"{self.codex_home}|{self.codex_home.resolve()}"],
         )
 
     def test_codex_catalog_without_a_level_raises(self):
