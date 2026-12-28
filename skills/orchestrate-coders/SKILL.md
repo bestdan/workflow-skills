@@ -42,7 +42,7 @@ into the task description.
 **A spec does not name an effort or a speed, but every dispatch sets both** where
 supported. Take them from the `select-coder` pick, or, for a spec that came from
 a flag or the config, from its [bare-spec rule](../select-coder/SKILL.md#effort-and-speed).
-Custom `command:` coders, including `cao-*`, cannot carry either; report that.
+The dispatcher cannot set either on a custom `command:` coder, `cao-*` included, because `command:` substitutes only `{SPEC}` and `{WORKTREE}`; a setting written into that command string is fixed by the entry. The native `opus` backend has no speed parameter. Report any value that stays unset in the Report step (step 7).
 Never let a coder inherit this session's settings where they can be set.
 
 ## Invocation

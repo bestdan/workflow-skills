@@ -17,8 +17,9 @@ One Agent call per packet:
   isn't served.
 - `effort:` the pick's effort
   ([Effort and speed](../../select-coder/SKILL.md#effort-and-speed)). Pass it on
-  every call; without it the subagent can take this session's level. For the
-  5.5 fallback, use `xhigh` unless the user named an effort. The tool has no
+  every call; without it the subagent can take this session's level. When the
+  model is the `claude-opus-5-5` fallback above, use `xhigh` in place of the
+  pick's effort unless the user named an effort. The tool has no
   speed parameter.
 - **Worktree strategy:**
   - _Mixed-backend runs (default)_ — the orchestrator creates the worktree and

@@ -172,9 +172,9 @@ per-effort data (score, cost per task):
   `latency-loop` takes `low`, which emits the fewest tokens.
 - Astra 6.3: `high` (39.3%, $2.22). At `medium` (35.3%, $1.34) it scores below Sol
   at `medium` for twice the cost. It holds its rows on Terminal-Bench (68.2%
-  against Sol's 61.5%, both at `max`), not on FC; their order at `high` is
-  assumed. Raise it to `xhigh` (43.9%, $2.89) only for a packet that has been
-  shown to need it.
+  against Sol's 61.5%, both at `max`), not on FC; Astra's order over Sol at
+  `high` is assumed from figures that are at `max`. Raise it to `xhigh` (43.9%,
+  $2.89) only for a packet that has been shown to need it.
 - Terra 6.1 has no figure on Cognition's board. `medium` is by analogy: every
   Codex model measured there loses at least 4 points from `medium` to `low`.
 - Haiku 5.5: `high` (19.3%, $0.14) against `medium` (14.1%, $0.10).
