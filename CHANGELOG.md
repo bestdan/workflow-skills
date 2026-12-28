@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.344.0] - 2026-12-28
+
+### Features
+
+- return effort and speed with every pick [N/A] (#2253) (ab18be06)
+
 ## [2.343.0] - 2026-12-28
 
 ### Features
