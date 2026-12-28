@@ -31,6 +31,11 @@ sources — it is the Bats **runner and helper libraries** (`bats-core`,
 
 ## What runs where
 
+Draft PRs defer CI until marked ready: a draft's checks show as skipped, which
+means they have not run, not that they passed. New pushes supersede earlier runs
+on the same PR. Wait for CI on the latest revision before merging. GitHub does
+not enforce that wait, because `co-review` is the only required check on `main`.
+
 **CI runs two jobs on two hosts** (`.github/workflows/ci.yml`):
 
 | Job                             | Runner          | Entrypoint                                            |
@@ -43,7 +48,7 @@ The macOS job is skipped on a PR whose diff `test-shell.sh` cannot reach: a
 when every changed file is on its allowlist (`dev_docs/` and the
 `scripts/task-dashboard/` tree, no shell files) does it report
 `shell_free=true`. The script's header says what a path must satisfy to join
-that list. The job always runs on a push to `main`, and on any PR the
+that list. The job always runs on a push to `main`, and on any ready PR the
 classifier cannot positively call shell-free.
 
 Both jobs carry `timeout-minutes`, so a hung check fails the run instead of

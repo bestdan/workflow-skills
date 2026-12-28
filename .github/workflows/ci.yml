@@ -1,6 +1,6 @@
 name: CI
 
-# Deterministic, blocking quality gate. The `quality` job runs the exact same
+# Deterministic quality gate. The `quality` job runs the exact same
 # entrypoint (scripts/check.sh) that contributors run locally via `just check`,
 # so CI and local can never drift. Behavioral evals are NOT here — they are
 # opt-in and live in evals.yml (manual workflow_dispatch). On a pull_request,
@@ -15,8 +15,16 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   push:
     branches: [main]
+
+# Only the latest PR revision needs CI, and a PR converted back to draft needs
+# none: that event only cancels its active run. Give every main push its own group
+# so even pending runs survive a burst of merges.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -24,6 +32,7 @@ permissions:
 jobs:
   quality:
     name: Deterministic gate
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # A normal run is 2-3 minutes. Without a limit, a hung check holds the job
     # for GitHub's default of 6 hours. check.sh's INT/TERM trap names every
@@ -123,7 +132,7 @@ jobs:
   # full coverage as a backstop.
   changes:
     name: Classify changed files
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       shell_free: ${{ steps.classify.outputs.shell_free }}
@@ -146,7 +155,7 @@ jobs:
     # filters leaves a required check pending forever. `!cancelled()` lets it
     # run when `changes` itself was skipped (a push) or failed — the empty
     # output then reads as not-shell-free, so every failure runs the suites.
-    if: ${{ !cancelled() && needs.changes.outputs.shell_free != 'true' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.shell_free != 'true' }}
     runs-on: macos-latest
     # A normal run is 2-5 minutes, depending on which runner type
     # macos-latest hands out (dev_docs/gate-performance.md has the
