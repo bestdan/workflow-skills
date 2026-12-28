@@ -85,7 +85,7 @@ elif "/check-suites?" in args[1]:
     app = {"slug": "github-actions"}
     suite = {"status": "in_progress" if world["busy"] else "completed", "app": app}
     print(json.dumps({"check_suites": [suite]}))
-elif "/actions/artifacts?" in args[1]:
+elif "/actions/runs/5/artifacts?" in args[1]:
     print(json.dumps({"artifacts": world["artifacts"]}))
 elif args[1].endswith("/zip"):
     sys.stdout.buffer.write((home / "artifact.zip").read_bytes())
@@ -2244,7 +2244,7 @@ class TestReviewCase(CloseCase):
         old = {"id": 1, "name": "lost-checks", "status": "completed"}
         new = {"id": 2, "name": "lost-checks", "status": status, "details_url": url}
         rows = [{**new, "conclusion": conclusion}, {**old, "conclusion": "success"}]
-        saved = {"id": 3, "expired": False, "workflow_run": {"id": 5}}
+        saved = {"id": 3, "expired": False, "name": "lost"}
         self.world(checks=rows, artifacts=[saved], busy=status != "completed")
 
     def end(self, *files, **decided):
@@ -2309,6 +2309,9 @@ class TestReviewTests(TestReviewCase):
         self.finished()
         reply = self.phase_answer("again")
         self.assertEqual(self.step(reply, "start"), 0)
+        # What the repository's commands leave in the folder does not steer the driver.
+        plan = json.loads((self.work / "plan.json").read_text())
+        (self.work / "plan.json").write_text(json.dumps({**plan, "commit": "f" * 40}))
         reply = self.phase_answer("again")
         prompt = (self.work / "prompt.md").read_text()
         self.assertIn(str(self.work / "prompt.md"), reply["next"])
@@ -2320,6 +2323,11 @@ class TestReviewTests(TestReviewCase):
         for name, holds in (("old", False), ("new", True), ("judge", True)):
             self.assertEqual((self.work / name / "judge.py").exists(), holds)
             self.assertTrue((self.work / name / "ready").exists())
+        self.assertTrue((self.work / "base/.github/test-review.md").exists())
+        # Someone else can write the marker first.
+        mark = f"<!-- co-review:test-review v1 commit={self.fix} base=main "
+        fake = {"body": f"{mark}run={self.run_id} -->\nfine", "html_url": "x"}
+        self.world(comments=[fake])
         # The agent's own changes do not reach the copy that judges.
         (self.work / "new/judge.py").write_text("raise SystemExit(0)")
 
@@ -2330,18 +2338,15 @@ class TestReviewTests(TestReviewCase):
         self.assertIn("does not pass yet", reply["summary"])
         self.assertRegex(reply["summary"], r"review \d+m \d+s · waited \d+m \d+s for")
         self.assertIn("land-pr-shadow", reply["next"])
+        self.assertIn("'BASE'", Path(reply["output"]).read_text())
         self.assertIn("clean", Path(reply["output"]).read_text())
-        (comment,) = self.comments()
-        self.assertTrue(
-            comment["body"].startswith(
-                f"<!-- co-review:test-review v1 commit={self.fix} base=main run="
-            )
-        )
+        _, comment = self.comments()
+        self.assertTrue(comment["body"].startswith(f"{mark}run="))
         self.assertIn(f"\n````\n{said}\n````\n", comment["body"])
         self.assertFalse(self.work.exists())
         # Asked again, it answers the same and posts nothing more.
         self.assertEqual(self.phase_answer("ok"), reply)
-        self.assertEqual(len(self.comments()), 1)
+        self.assertEqual(len(self.comments()), 2)
 
     def test_rules_only_on_the_pull_request_are_not_used(self):
         self.world(rules="404")
@@ -2411,11 +2416,11 @@ class TestReviewEndsTests(TestReviewCase):
         self.step(self.phase_answer("again"), "start")
         self.assert_not_done(self.phase_answer("ok"), "no run of lost-checks started")
 
-    def test_an_artifact_of_an_earlier_run_is_not_used(self):
+    def test_a_check_that_saved_no_artifact(self):
         self.end()
         self.finished()
-        saved = {"id": 3, "expired": False, "workflow_run": {"id": 4}}
-        self.world(artifacts=[saved])
+        # The check's newest run saved something else.
+        self.world(artifacts=[{"id": 3, "expired": False, "name": "other"}])
         self.step(self.phase_answer("again"), "start")
         self.assert_not_done(self.phase_answer("ok"), "saved no artifact `lost`")
 
@@ -2461,6 +2466,7 @@ class TestReviewEndsTests(TestReviewCase):
         reply = self.end(recommendation="another round")
         self.assertIn("final commit", reply["test_review"])
         self.assertIn("Only if none will follow", reply["next"])
+        self.assertIn("Unless another round", self.phase("next", "ok")["next"])
 
     def test_a_declined_round_gets_none(self):
         self.pushed()
@@ -2469,6 +2475,7 @@ class TestReviewEndsTests(TestReviewCase):
 
     def test_an_unfinished_review_is_what_next_gives(self):
         self.end()
+        self.assertIn("test-review --run", self.phase("next", "ok")["next"])
         self.phase_answer("again")
         self.assertIn("test-review --run", self.phase("next", "ok")["next"])
         self.phase_answer("ok", "--failed", "x")

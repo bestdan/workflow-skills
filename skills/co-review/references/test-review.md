@@ -25,8 +25,9 @@ already published.
 
 `test-review --run <run_id>` gives one step at a time.
 
-1. It makes three copies: the old version, the new version, and one for the judge
-   that the reviewing agent must not change. None has a remote to push to.
+1. It makes four copies, none with a remote to push to: the old version, the new
+   version, one of the new version for the judge to run in, and one of the base branch
+   as it is now. The reviewing agent must not change the last two.
 2. You run `co-review-test-review.py start`. It sets the copies up and runs the judge
    with no result. If the judge needs none, the review ends here as `not needed`.
 3. It waits for the checks that the rules name, and unpacks what they saved. It stops
@@ -56,7 +57,7 @@ checks:
 artifacts:
   - mutants
 setup: npm ci
-judge: node scripts/judge.mjs "$TEST_REVIEW_RESULT" --mutants "$TEST_REVIEW_FILES/mutants/mutants.json"
+judge: node "$TEST_REVIEW_BASE/scripts/judge.mjs" "$TEST_REVIEW_RESULT" --mutants "$TEST_REVIEW_FILES/mutants/mutants.json"
 wait_minutes: 20
 ---
 
@@ -68,7 +69,7 @@ Hunt for checks that the change loses. …
 | `judge`          | The command that judges a result. The only key that is required                           |
 | `checks`         | The names of the checks to wait for, as the PR shows them                                 |
 | `artifacts`      | The GitHub Actions artifacts to give the agent, saved by the runs of `checks`             |
-| `setup`          | A command to run first in each copy                                                       |
+| `setup`          | A command to run first in each copy but the base branch's                                 |
 | `wait_minutes`   | How long to wait for `checks`. Default 20, at most 60                                     |
 | `review_minutes` | How long the agent has, for the review and again for a correction. Default 30, at most 90 |
 | `judge_minutes`  | How long one run of `judge` has. Default 10, at most 30                                   |
@@ -85,6 +86,7 @@ PR's head, where `origin/<base branch>` and `origin/<default branch>` are refs. 
 | `TEST_REVIEW_RESULT`       | The result's file. It does not exist when `start` runs the judge                                                       |
 | `TEST_REVIEW_FILES`        | A folder with one folder for each artifact, by its name                                                                |
 | `TEST_REVIEW_OLD`          | The old version, where the PR starts from its base branch                                                              |
+| `TEST_REVIEW_BASE`         | The base branch as it is now, which nobody has changed                                                                 |
 | `TEST_REVIEW_COMMIT`       | The commit under review                                                                                                |
 | `TEST_REVIEW_BASE_BRANCH`  | The branch that the PR goes into                                                                                       |
 | `TEST_REVIEW_CHECK_<NAME>` | How each check ended, such as `failure`, or `pending` when `start` runs the judge. `unit-mutants` gives `UNIT_MUTANTS` |
@@ -107,7 +109,9 @@ The first line is the marker. `base` is percent-encoded:
 
 The result follows, unchanged, in the comment's only fenced block. The fence is longer
 than any run of backticks in the result, so read from the first line that is only
-backticks to the next line that is the same. A result can have 64,000 characters.
+backticks to the next line that is the same. The newline before that last line is not
+part of the result. The whole comment can have 65,536 characters, which leaves a result
+about 64,000.
 
 **Whoever reads the comment must not trust it for more than it is.** Anyone can write
 that marker, so check that the author can push, and take the commit and base branch from
@@ -126,6 +130,9 @@ bugs. So:
 - **No token is in the environment** of `setup` or `judge`.
 - **A run that hangs is stopped** at its limit, with every process in its group.
 - **The sandbox is the only wall.** Without one, that code can read the user's files and
-  use the network, as the project's own tests can. The commands come from the base
-  branch, but the scripts that they call come from the PR, unless `judge` names one in
-  `TEST_REVIEW_OLD`.
+  use the network, as the project's own tests can.
+- **The commands come from the base branch, and the scripts that they call need not.**
+  `judge` runs in the PR's version, so name its script in `TEST_REVIEW_BASE`, or a PR can
+  change its own judge. That copy has had no `setup`. Never use `TEST_REVIEW_OLD` for
+  this, because the agent plants bugs there. The PR's code still runs beside the judge, so
+  a check of the repository's own has the last word.

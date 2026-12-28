@@ -1339,9 +1339,18 @@ def next_step(args: argparse.Namespace) -> NoReturn:
     fields.update(others)
     if state["outcome"] in CLOSED:
         step = "Nothing. A new round needs `prepare`."
-        if "answer" not in state.get("test_review", {"answer": None}):
+        offered = state["phases"].get("close", {}).get("answer", {})
+        wanted = offered.get("test_review", "").startswith(("to do", "not done"))
+        if "answer" not in state.get("test_review", {}) and (
+            wanted or "test_review" in state
+        ):
+            unless = (
+                "Unless another round will follow, run this from the checkout"
+                if offered.get("recommendation") == "another round"
+                else "From the checkout, run"
+            )
             step = (
-                "The test review is not finished. From the checkout, run: "
+                f"The test review is not finished. {unless}: "
                 f"{test_review_line(args.run)}"
             )
         if mode_of(state) == "read-only":
@@ -4340,12 +4349,13 @@ def reviews_on(pr: Dict[str, Any], line: str) -> List[Dict[str, Any]]:
         again(f"could not read the PR's reviews: {exc}", f"Run this once more: {line}")
 
 
+def plain(body: Any) -> List[str]:
+    """A body's lines, without the white space that GitHub can change."""
+    return [row.rstrip() for row in str(body or "").strip().splitlines()]
+
+
 def find_review(pr: Dict[str, Any], kept: Dict[str, Any], line: str) -> Optional[str]:
     """The URL of this round's review, once it is on the PR."""
-
-    def plain(value: Any) -> List[str]:
-        return [row.rstrip() for row in str(value or "").strip().splitlines()]
-
     sent = record.read_json(Path(kept["review"]))
     # One dismissed since it was posted still landed.
     states = (POSTED_STATE[sent["event"]], "DISMISSED")
@@ -4955,9 +4965,10 @@ def review_tests(
     if kept["stage"] == "start":
         found = test_review_script.read_out(work, "start")
         if found is None:
-            start_step(run_id, work, "`start` has not finished")
+            start_step(run_id, work, kept["plan"], "`start` has not finished")
         if "problem" in found:
-            keep_output(run_id, kept, found["log"])
+            at_setup = found.get("log") == "setup-judge"
+            keep_output(run_id, kept, "setup-judge" if at_setup else "start")
             raise test_review_script.NotDone(found["problem"])
         if not found["needed"]:
             why = "the repository's own command passes without one"
@@ -4973,19 +4984,26 @@ def review_tests(
                 "the reviewing agent has not been reported as ended",
                 kept["reviewing"],
             )
-        if test_review_script.digest(work / "result") is None:
-            raise test_review_script.NotDone("the reviewing agent left no result")
+        read_result(work)
         # An earlier answer was for the result before this one.
         with contextlib.suppress(FileNotFoundError):
             (work / "out" / "check.json").unlink()
         save_tests(run_id, kept, stage="check")
-        check_step(run_id, work)
+        check_step(run_id, work, kept["plan"])
     judge_tests(run_id, state, pr, kept, commit, work)
+
+
+def read_result(work: Path) -> bytes:
+    try:
+        return test_review_script.read_plain(work / "result")
+    except OSError as exc:
+        why = f"the reviewing agent left no result that can be read: {exc}"
+        raise test_review_script.NotDone(why) from exc
 
 
 def keep_output(run_id: str, kept: Dict[str, Any], log: str) -> None:
     """Save what a command printed, because its folder goes when this ends."""
-    output = Path(log).read_bytes()
+    output = test_review_script.read_plain(Path(kept["work"]) / "out" / f"{log}.txt")
     kept["output"] = replace_private(f"test-review.{run_id}.txt", output)
 
 
@@ -5013,30 +5031,50 @@ def begin_tests(
     wording = test_review_script.git("show", f"{tips[base]}:{rules}")
     plan = {
         "rules": test_review_script.parse_rules(wording),
+        "run_id": run_id,
         "commit": commit,
         "base_branch": base,
         "old": test_review_script.git("merge-base", commit, tips[base]).strip(),
     }
     folder = tempfile.mkdtemp(prefix="co-review-tests-", dir=args.work)
     work = Path(folder).resolve()
-    # Saved now, so that a failure below still deletes it.
-    kept.update(work=str(work), stage="start")
-    (work / "out").mkdir()
-    (work / "rules.md").write_text(wording)
-    for name, at in (("old", plan["old"]), ("new", commit), ("judge", commit)):
-        test_review_script.copy_at(work / name, at, tips)
-    test_review_script.save_plan(work, plan)
-    save_tests(run_id, kept)
-    start_step(run_id, work)
+    # The driver uses this plan. The one in the folder is for the helper: the
+    # repository's commands can write there.
+    kept.update(work=str(work), stage="start", plan=plan)
+    copies = {"old": plan["old"], "new": commit, "judge": commit, "base": tips[base]}
+    try:
+        (work / "out").mkdir()
+        (work / "rules.md").write_text(wording)
+        for name, at in copies.items():
+            test_review_script.copy_at(work / name, at, tips)
+        test_review_script.save_plan(work, plan)
+        save_tests(run_id, kept)
+    except OSError:
+        test_review_script.remove(work)
+        raise
+    start_step(run_id, work, plan)
 
 
-def start_step(run_id: str, work: Path, reason: Optional[str] = None) -> NoReturn:
+def time_limit(plan: Dict[str, Any], setups: int) -> str:
+    """How long the helper can take at most, with a minute to spare."""
+    rules = plan["rules"]
+    each = test_review_script.SETUP_LIMIT // 60 if rules.get("setup") else 0
+    return (
+        f"with a limit of {rules['judge_minutes'] + setups * each + 1} minutes, in the "
+        "background if your tool's own limit is shorter"
+    )
+
+
+def start_step(
+    run_id: str, work: Path, plan: Dict[str, Any], reason: Optional[str] = None
+) -> NoReturn:
     line = test_review_script.script_line("start", work)
     raise Done(
         "again",
         reason=reason or "the copies are ready",
         next="Run this as you would run the project's own tests, under your sandbox and "
-        "approvals and with a ten-minute limit or in the background, because it runs "
+        # The two copies for the agent are set up side by side.
+        f"approvals and {time_limit(plan, 2)}, because it runs "
         f"the repository's commands: {line} It installs dependencies and runs no planted "
         "bug, so if your sandbox stops the install, run it again as you would install the "
         "project's dependencies. Whatever it prints, then run this "
@@ -5045,13 +5083,15 @@ def start_step(run_id: str, work: Path, reason: Optional[str] = None) -> NoRetur
     )
 
 
-def check_step(run_id: str, work: Path) -> NoReturn:
+def check_step(run_id: str, work: Path, plan: Dict[str, Any]) -> NoReturn:
     line = test_review_script.script_line("check", work)
     raise Done(
         "again",
         reason="the repository's own command must judge the result",
-        next=f"Run this in the same way as `start`: {line} Whatever it prints, then run "
-        f"this unsandboxed: {test_review_line(run_id)}",
+        next="Run this under your sandbox and approvals, as you would run the project's "
+        f"own tests, and {time_limit(plan, 0)}. It runs the planted bugs, so never take it "
+        f"out of the sandbox: {line} Whatever it prints, then run this unsandboxed: "
+        f"{test_review_line(run_id)}",
     )
 
 
@@ -5059,8 +5099,7 @@ def wait_for_checks(
     run_id: str, pr: Dict[str, Any], kept: Dict[str, Any], commit: str
 ) -> None:
     """Wait until every named check has ended, until the one deadline."""
-    work = Path(kept["work"])
-    plan = record.read_json(work / "plan.json")
+    work, plan = Path(kept["work"]), kept["plan"]
     names, minutes = plan["rules"]["checks"], plan["rules"]["wait_minutes"]
     deadline = kept["wait_from"] + minutes * 60
     slice_end = time.time() + WAIT_SLICE
@@ -5076,6 +5115,8 @@ def wait_for_checks(
             if not left:
                 plan["checks"] = checks
                 files = work / "files"
+                if files.is_symlink():
+                    files.unlink()
                 shutil.rmtree(files, ignore_errors=True)
                 files.mkdir()
                 test_review_script.save_artifacts(
@@ -5114,7 +5155,7 @@ def wait_for_checks(
 def begin_reviewing(
     run_id: str, state: Dict[str, Any], kept: Dict[str, Any], work: Path
 ) -> NoReturn:
-    plan = record.read_json(work / "plan.json")
+    plan = kept["plan"]
     if kept["warnings"]:
         # The agent has to know which copy cannot run the tests.
         (work / "files" / "setup-problems.txt").write_text(
@@ -5147,11 +5188,12 @@ def judge_tests(
     """Act on what the repository's own command said of the result."""
     NotDone = test_review_script.NotDone
     found = test_review_script.read_out(work, "check")
-    result = work / "result"
+    plan = kept["plan"]
+    # Read once, so that what is posted is what was judged.
+    result = read_result(work)
     if found is None or found["result"] != test_review_script.digest(result):
-        check_step(run_id, work)
-    plan = record.read_json(work / "plan.json")
-    keep_output(run_id, kept, found["log"])
+        check_step(run_id, work, plan)
+    keep_output(run_id, kept, "check")
     if found["code"] is None:
         minutes = plan["rules"]["judge_minutes"]
         raise NotDone(f"the repository's command did not finish in {minutes} minutes")
@@ -5159,8 +5201,8 @@ def judge_tests(
         if kept.get("corrected"):
             raise NotDone("the repository's command refused the result twice")
         step = (
-            f"Send the same agent this, and nothing else: {found['log']} says what is "
-            "wrong with your result. Correct it once, under the same rules and limits. "
+            f"Send the same agent this, and nothing else: {work / 'out/check.txt'} says "
+            "what is wrong with your result. Correct it once, under the same rules and limits. "
             "If it cannot be reached, use a new sub-agent, with the first prompt as well. "
             f"When it has ended, run: {test_review_line(run_id, '--reviewed')} The same "
             "limit and the same --timed-out and --failed apply."
@@ -5170,23 +5212,19 @@ def judge_tests(
     if found["code"] not in (0, 1):
         raise NotDone(f"the repository's command failed with exit {found['code']}")
     passes = found["code"] == 0
-    body = test_review_script.comment(
-        plan, run_id, result.read_text(errors="replace"), passes
-    )
+    body = test_review_script.comment(plan, result.decode(errors="replace"), passes)
     kept["reviewed"] = int(time.time()) - kept["review_from"]
-    kept["comment"] = post_tests(run_id, pr, plan, body, commit)
+    kept["comment"] = post_tests(run_id, pr, body, commit)
     settle_tests(run_id, state, pr, kept, "posted", passes=passes)
 
 
-def post_tests(
-    run_id: str, pr: Dict[str, Any], plan: Dict[str, Any], body: str, commit: str
-) -> str:
+def post_tests(run_id: str, pr: Dict[str, Any], body: str, commit: str) -> str:
     """Post the comment, once for each round. Returns its URL."""
     where = f"repos/{pr['repo']}/issues/{pr['pr']}/comments"
-    mark = test_review_script.marker(plan, run_id)
-    # A call can die after GitHub has the comment.
+    # A call can die after GitHub has the comment. Anyone can write the marker, so the
+    # whole body has to be the same.
     for row in pages(where):
-        if str(row.get("body", "")).startswith(mark):
+        if plain(row.get("body")) == plain(body):
             return str(row["html_url"])
     check_final(run_id, pr, commit)
     given = save_private(

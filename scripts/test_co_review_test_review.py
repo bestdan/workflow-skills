@@ -69,7 +69,8 @@ class CommandTests(unittest.TestCase):
 
     def plan(self, **rules):
         given = {"judge": "true", "judge_minutes": 1, "checks": [], **rules}
-        return {"rules": given, "commit": "c", "base_branch": "main", "checks": {}}
+        plan = {"rules": given, "commit": "c", "base_branch": "main", "checks": {}}
+        return {**plan, "run_id": "r"}
 
     def quietly(self, call, *args):
         with redirect_stdout(io.StringIO()):
@@ -91,11 +92,24 @@ class CommandTests(unittest.TestCase):
         self.assertFalse((self.work / "alive").exists())
 
     def test_a_result_too_long_for_a_comment_goes_back_to_the_agent(self):
-        (self.work / "result").write_text("x" * (review.MAX_RESULT + 1))
         plan = self.plan(judge="touch ran")
-        self.assertEqual(self.quietly(review.check, plan, "check"), review.CORRECT)
-        self.assertEqual(self.saved("check")["code"], review.CORRECT)
-        self.assertFalse((self.work / "judge/ran").exists())
+        # The fence around a run of backticks is longer than the run, at both ends.
+        for text in ("x" * review.MAX_COMMENT, "`" * 2000 + "x" * 62_000):
+            (self.work / "result").write_text(text)
+            self.assertEqual(self.quietly(review.check, plan, "check"), review.CORRECT)
+            self.assertEqual(self.saved("check")["code"], review.CORRECT)
+            self.assertFalse((self.work / "judge/ran").exists())
+
+    def test_a_link_in_the_folder_is_neither_read_nor_written_through(self):
+        other = self.work / "judge/other"
+        other.write_text("private")
+        (self.work / "result").symlink_to(other)
+        self.assertEqual(self.quietly(review.check, self.plan(), "check"), 1)
+        self.assertIsNone(review.read_out(self.work, "check"))
+        (self.work / "plan.json").symlink_to(other)
+        review.save_plan(self.work, self.plan())
+        self.assertEqual(other.read_text(), "private")
+        self.assertFalse((self.work / "plan.json").is_symlink())
 
     def test_a_draft_is_not_taken_for_the_result(self):
         (self.work / "result").write_text("x")
