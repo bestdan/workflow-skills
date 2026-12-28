@@ -5,8 +5,7 @@ teardown() { teardown_test; }
 load test_helper
 
 # A candidate with no effort or speed is dispatched with whatever the launcher
-# runs at: child threads that inherited high effort and fast mode used up a
-# week of Codex quota (2026-12-28).
+# runs at, fast mode included.
 @test "every routing-table candidate names an effort and normal speed" {
   matrix="$REPO_ROOT/skills/select-coder/matrix.md"
   rows="$(sed -n '/^## Routing table/,/^## Models by backend/p' "$matrix" | grep '^| `')"

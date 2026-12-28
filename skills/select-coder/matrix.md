@@ -138,7 +138,8 @@ so, as `whole-codebase` does when gate 1 removes agy.
 select-coder consumes that profile rather than re-deriving one. The final
 `cross-vendor` row is a select-coder routing modifier, not an assess-task label.
 
-Each candidate is `spec` (effort, speed). Dispatch all three.
+Each candidate is `spec` (effort, speed). Pass the spec, effort and
+speed at dispatch.
 
 | `label`                  | Task profile                                    | 1st                                                              | 2nd                                            | 3rd                                              |
 | ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------ |
@@ -171,11 +172,13 @@ per-effort data (score, cost per task):
   1.4 points (39.7%, $0.88). `max` is the next real gain (43.8%, $1.29).
   `latency-loop` takes `low`, which emits the fewest tokens.
 - Astra 6.3: `high` (39.3%, $2.22). At `medium` (35.3%, $1.34) it scores below Sol
-  at `medium` for twice the cost. Raise it to `xhigh` (43.9%, $2.89) only for a
+  at `medium` for twice the cost. It holds its rows on Terminal-Bench (68.2%
+  against Sol's 61.5%, both at `max`), not on FC. Raise it to `xhigh` (43.9%, $2.89) only for a
   packet that has been shown to need it.
 - Terra 6.1 has no figure on Cognition's board. `medium` is by analogy: every
   Codex model measured there loses at least 4 points from `medium` to `low`.
 - Haiku 5.5: `high` (19.3%, $0.14) against `medium` (14.1%, $0.10).
+  `latency-loop` takes `medium`, trading score for speed.
 - Fable 5.2: `high` (46.2%, $8.40) against `medium` (38.8%, $3.10).
 - Opus and Sonnet: see the `opus` table below. The agy level is part of the spec.
 

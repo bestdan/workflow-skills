@@ -75,7 +75,8 @@ this file's real path, because the skill folder may be a symlink: the plugin roo
 is two folders above `select-coder/`. Links to sibling skills resolve from there
 too. Where a step names the `Skill` tool and you have none, read that skill's
 `SKILL.md` and follow it.
-It probes when the block is absent, unreadable (including the legacy
+
+The script probes when the block is absent, unreadable (including the legacy
 `codex: available` scalar shape), or `probed_at` is older than 30 days (age is
 ignored under `--non-interactive`), and always under `--refresh`; otherwise it
 trusts the cache. Pass `--refresh` too when a recommendation just failed
@@ -98,10 +99,13 @@ sync). One field neither script can know, so after a `probed` result fill it
 in yourself:
 
 - `opus.models` — the probe writes `[]`; populate from the session's
-  `availableModels` (opus itself is always available). A Codex session has no
-  `Agent` tool, so there `opus` runs only as a T3 child: take the models from the
-  Claude provider in `orchestrator_capabilities`, and treat `opus` as unavailable
-  when T3 is absent too.
+  `availableModels` (opus itself is always available).
+
+**In a session with no `Agent` tool (Codex), check `opus` on every invocation,
+cached or probed.** There it runs only as a T3 child: take its models from the
+Claude provider in `orchestrator_capabilities`, and treat `opus` as unavailable
+when T3 is absent. Don't write that verdict to the cache, because a Claude session
+in the same checkout can still use `opus`.
 
 The script keeps the file's other keys (orchestrate-coders' `default_coder:` /
 `coders:`, which it treats as absent while the file holds only
@@ -223,7 +227,7 @@ high-effort orchestrator otherwise hands its settings to every coder.
 - **Speed** is `normal`, unless the user asked for fast mode on this task.
 - **A bare spec** (a `--coder` flag, a `default_coder`, a `cross-vendor` pick)
   takes the effort that spec has under the task's label, else what `matrix.md`
-  says about that model (the 5.5 fallbacks need `xhigh`), else `medium`.
+  says about that model (the Opus 5.5 and Sonnet 5.5 fallbacks need `xhigh`), else `medium`.
   An `agy` spec's effort is the level in its name.
 - An effort or speed the user names wins. If the model does not offer it, use the
   nearest lower one and say so.
