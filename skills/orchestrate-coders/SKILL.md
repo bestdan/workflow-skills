@@ -39,10 +39,11 @@ through in whatever form the backend understands (an Anthropic model ID for
 on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
 into the task description.
 
-**A spec does not name an effort or a speed, but every dispatch sets both.** Take
-them from the `select-coder` pick, or, for a spec that came from a flag or the
-config, from its [bare-spec rule](../select-coder/SKILL.md#effort-and-speed).
-Never let a coder inherit this session's settings.
+**A spec does not name an effort or a speed, but every dispatch sets both** where
+supported. Take them from the `select-coder` pick, or, for a spec that came from
+a flag or the config, from its [bare-spec rule](../select-coder/SKILL.md#effort-and-speed).
+Custom `command:` coders, including `cao-*`, cannot carry either; report that.
+Never let a coder inherit this session's settings where they can be set.
 
 ## Invocation
 
