@@ -214,6 +214,65 @@ class ResolveTests(unittest.TestCase):
         )
         self.assertEqual(r["status"], "ok")
 
+    def test_explicit_claude_provider_uses_advertised_options(self) -> None:
+        provider = codex([], driverKind="claudeAgent", providerInstanceId="claude")
+        effort = {
+            "id": "effort",
+            "values": ["low", "medium", "high", "xhigh"],
+            "default": "low",
+        }
+        speed = {"id": "fastMode", "values": [True, False], "default": True}
+        provider["models"] = [
+            {"id": "claude-opus-5-5", "options": [effort, speed]},
+            {"id": "claude-opus-5-6", "options": [effort]},
+        ]
+        for model, expected in (
+            ("claude-opus-5-5", {"effort": "xhigh", "fastMode": False}),
+            ("claude-opus-5-6", {"effort": "medium"}),
+        ):
+            with self.subTest(model=model):
+                code, result = resolve(
+                    {"providers": [provider]},
+                    "--provider-instance",
+                    "claude",
+                    reviewer="crush",
+                    pin=model,
+                )
+                self.assertEqual((code, result.get("options")), (0, expected))
+
+    def test_copilot_and_unleveled_agy_pin_set_offered_effort(self) -> None:
+        for driver, reviewer, option in (
+            ("acpRegistry", "copilot", "reasoning_effort"),
+            ("antigravity", "agy", "thought_level"),
+        ):
+            with self.subTest(driver=driver):
+                provider = codex(
+                    [],
+                    driverKind=driver,
+                    providerInstanceId="acpRegistry_github_copilot"
+                    if reviewer == "copilot"
+                    else driver,
+                )
+                provider["models"] = [
+                    {
+                        "id": "model",
+                        "options": [{"id": option, "values": ["low", "Medium"]}],
+                    }
+                ]
+                code, result = resolve(
+                    {"providers": [provider]}, reviewer=reviewer, pin="model"
+                )
+                self.assertEqual((code, result.get("options")), (0, {option: "Medium"}))
+
+    def test_fast_only_codex_model_is_skipped(self) -> None:
+        provider = codex([])
+        provider["models"] = [
+            {"id": PIN, "options": [{"id": "serviceTier", "values": ["priority"]}]}
+        ]
+        code, result = resolve({"providers": [provider]})
+        self.assertEqual((code, result["status"]), (3, "provider_unavailable"))
+        self.assertIn("no normal value for serviceTier", result["detail"])
+
     def test_served_pin_on_second_runnable_instance_beats_approved_replacement(
         self,
     ) -> None:

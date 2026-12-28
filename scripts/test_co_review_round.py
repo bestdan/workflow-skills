@@ -1006,7 +1006,21 @@ class HostLaunchTests(LaunchCase):
     def test_a_codex_lead_launches_t3_children_as_before(self):
         self.codex()
         self.start(["codex"])
-        entry = self.launches("--route", "t3", "--catalog", self.catalog())[0]["codex"]
+        catalog = json.loads(Path(self.catalog()).read_text())
+        catalog["providers"][0]["models"][0]["options"] = [
+            {"id": "reasoningEffort", "values": ["low", "medium"], "default": "low"},
+            {
+                "id": "serviceTier",
+                "values": ["default", "priority"],
+                "default": "priority",
+            },
+        ]
+        listing = self.file("codex-options.json", catalog)
+        entry = self.launches("--route", "t3", "--catalog", listing)[0]["codex"]
+        self.assertEqual(
+            entry.get("options"),
+            {"reasoningEffort": "medium", "serviceTier": "default"},
+        )
         self.assertNotIn("task_name", entry)
         self.assertTrue(entry["prompt"].endswith("reviewer=codex attempt=1"))
 

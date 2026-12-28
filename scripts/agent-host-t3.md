@@ -31,6 +31,13 @@ complete search across eligible accounts. For `Gemini 4 Hydrogen (High)`,
 Antigravity must list `gemini-4-hydrogen` with label `Gemini 4 Hydrogen` or
 `Gemini Hydrogen` and offer `high`.
 
+Co-review sets advertised effort and speed options for the selected account's
+model. Effort follows the [select-coder bare-spec rule](../skills/select-coder/SKILL.md#effort-and-speed),
+with medium as the fallback and the pin's thinking level when it resolves to
+a model and level. If the target effort is unavailable, use the nearest lower
+advertised level. Speed uses the normal value. If an advertised option cannot
+take a permitted value, skip the reviewer and report why.
+
 If resolution requests a lookup, call `orchestrator_capabilities` with `search`
 set to the returned search term. For a leveled pin this is the ID or label
 without its level (`gemini-4-hydrogen`). Save the filtered payload separately.

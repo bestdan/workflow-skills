@@ -46,6 +46,7 @@ from agent_host_t3 import (
     matching_providers,
     pin_equivalent,
     pin_search,
+    reviewer_options,
     single_provider_problem,
 )
 
@@ -78,12 +79,11 @@ def load_json(path: str, what: str) -> Any:
 
 
 def read_providers(
-    path: str,
+    data: Any,
     route: str,
     reviewer: str,
     instance: Optional[str],
 ) -> list[Provider]:
-    data = load_json(path, "capabilities")
     if route == "t3":
         return matching_providers(data, T3_DRIVERS.get(reviewer), instance)
     provider = Provider.from_snapshot(data)
@@ -149,10 +149,17 @@ def resolve_one(
         providers = None
         listing: list[Provider] = []
         target, options = requested, None
+        live = None
         if capabilities:
-            providers = read_providers(capabilities, route, reviewer, provider_instance)
+            live = load_json(capabilities, "capabilities")
+            providers = read_providers(live, route, reviewer, provider_instance)
             if catalog:
-                listing = read_providers(catalog, route, reviewer, provider_instance)
+                listing = read_providers(
+                    load_json(catalog, "capabilities"),
+                    route,
+                    reviewer,
+                    provider_instance,
+                )
             if route == "t3" and reviewer == "copilot" and not provider_instance:
                 # Copilot's two T3 drivers are different launchers, not spare
                 # accounts, so never pick between them.
@@ -170,7 +177,7 @@ def resolve_one(
                 # A served equivalent is the pin itself, so it wins over a
                 # standing replacement approval, as a served pin does.
                 equivalent = pin_equivalent(
-                    load_json(capabilities, "capabilities"),
+                    live,
                     T3_DRIVERS.get(reviewer),
                     provider_instance,
                     requested,
@@ -211,6 +218,24 @@ def resolve_one(
             result["requested_model"] = requested
             if result.get("status") == "ok":
                 result.update(options=options, pin_equivalent=True)
+        if (
+            route == "t3"
+            and isinstance(live, dict)
+            and result["status"] in ("ok", "replaced")
+        ):
+            configured = reviewer_options(
+                live,
+                result["provider_instance"],
+                result["model"],
+                result.get("options", {}),
+            )
+            if isinstance(configured, str):
+                result.update(
+                    status="provider_unavailable", detail=configured, model=None
+                )
+                result.pop("options", None)
+            elif configured:
+                result["options"] = configured
     result.update(route=route, reviewer=reviewer)
     return result
 

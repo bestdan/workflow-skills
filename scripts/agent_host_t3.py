@@ -84,6 +84,70 @@ def matching_providers(
     return matches
 
 
+_EFFORT_OPTIONS = {"reasoningEffort", "reasoning_effort", "effort", "thought_level"}
+_NORMAL_OPTIONS: dict[str, str | bool] = {
+    "serviceTier": "default",
+    "fastMode": False,
+    "ultracode": False,
+}
+_EFFORT_LEVELS = ("off", "none", "minimal", "low", "medium", "high", "xhigh")
+
+# Non-medium bare-spec picks from skills/select-coder/matrix.md.
+_BARE_SPEC_EFFORT = {
+    "gpt-6.3-astra": "high",
+    "claude-fable-5-2": "high",
+    "claude-haiku-5-5": "high",
+    "claude-opus-5-5": "xhigh",
+    "claude-sonnet-5-5": "xhigh",
+}
+
+
+def reviewer_options(
+    data: dict, instance: str, model_id: str, pinned: dict[str, str]
+) -> dict[str, str | bool] | str:
+    """Set advertised options, or explain why this model cannot run as requested."""
+    provider = next(
+        row for row in data["providers"] if row.get("providerInstanceId") == instance
+    )
+    model = next(
+        (
+            model
+            for model in provider.get("models") or []
+            if isinstance(model, dict) and model.get("id") == model_id
+        ),
+        {},
+    )
+    # The Copilot registry spells Claude versions with a dot.
+    spec = model_id.replace(".", "-") if model_id.startswith("claude-") else model_id
+    effort = _BARE_SPEC_EFFORT.get(spec, "medium")
+    ordered = _EFFORT_LEVELS[: _EFFORT_LEVELS.index(effort) + 1]
+    options: dict[str, str | bool] = dict(pinned)
+    for option in model.get("options") or []:
+        if not isinstance(option, dict) or not isinstance(option.get("id"), str):
+            continue
+        name = option["id"]
+        if name in options:
+            continue
+        values = option.get("values") or []
+        if name in _EFFORT_OPTIONS:
+            offered = {
+                value.lower(): value for value in values if isinstance(value, str)
+            }
+            level = next(
+                (offered[level] for level in reversed(ordered) if level in offered),
+                None,
+            )
+            if level is None:
+                return f"{model_id} offers no {name} at or below {effort}"
+            options[name] = level
+        elif name in _NORMAL_OPTIONS:
+            normal = _NORMAL_OPTIONS[name]
+            if normal not in values:
+                return f"{model_id} offers no normal value for {name}"
+            options[name] = normal
+    return options
+
+
 # A CLI pin joins a model and its thinking level: an ID such as
 # "gemini-4-hydrogen-high", or a label such as "Gemini 4 Hydrogen (High)". T3
 # lists the model with a separate thought_level option, so the pin names a
