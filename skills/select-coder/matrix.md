@@ -173,8 +173,8 @@ per-effort data (score, cost per task):
   `latency-loop` takes `low`, which emits the fewest tokens.
 - Astra 6.3: `high` (39.3%, $2.22). At `medium` (35.3%, $1.34) it scores below Sol
   at `medium` for twice the cost. It holds its rows on Terminal-Bench (68.2%
-  against Sol's 61.5%, both at `max`), not on FC. Raise it to `xhigh` (43.9%, $2.89) only for a
-  packet that has been shown to need it.
+  against Sol's 61.5%, both at `max`), not on FC. Raise it to `xhigh` (43.9%,
+  $2.89) only for a packet that has been shown to need it.
 - Terra 6.1 has no figure on Cognition's board. `medium` is by analogy: every
   Codex model measured there loses at least 4 points from `medium` to `low`.
 - Haiku 5.5: `high` (19.3%, $0.14) against `medium` (14.1%, $0.10).
@@ -187,9 +187,9 @@ is an owner decision (2026-12-27), not a benchmark result. The session that
 routes the task is usually Claude already, so ranking Claude first left the
 Codex and Antigravity subscriptions idle and put nearly all spend on one vendor.
 
-- `standard-pr`: Sol leads instead of Astra, following the owner's 2026-12-28
-  instruction that children run "lower slower models". At `medium` it beats
-  Astra for half the cost (above), and codex passes both gates on an enforced
+- `standard-pr`: Sol at `medium` leads instead of Astra. Owner decision,
+  2026-12-28: children run "lower slower models". It beats Astra at `medium` for
+  half the cost (above), and codex passes both gates on an enforced
   sandbox. Sonnet 5.6 still scores highest per dollar (46.6% at `medium`, $0.59),
   and Neon at `high` is level with it (46.2%, $4.38). When a packet is borderline
   hard, escalate to Opus 5.6 at `low` (56.2%, $1.28).
