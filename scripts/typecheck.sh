@@ -95,7 +95,7 @@ STRICT_FILES=(scripts/research-spike.py)
 # commands/doctor.md, co-review-round.py, the round driver, by
 # skills/co-review/SKILL.md step 2, and co-review-stamp.py, co-review-status.py,
 # co-review-carry.py, co-review-route.py and co-review-args.py, which the driver
-# runs or loads,
+# runs or loads, co-review-test-review.py, which it loads and the agent also runs,
 # co-review-stats.py through ${CLAUDE_PLUGIN_ROOT} by commands/co-review-stats.md,
 # co-review-snapshot.py, which copies the reviewed commit out of the repo, by
 # coreview-codex-access.py and co-review-round.py,
@@ -143,6 +143,7 @@ CONSUMER_FILES=(
   scripts/co-review-route.py
   scripts/co-review-args.py
   scripts/co-review-round.py
+  scripts/co-review-test-review.py
   scripts/agent_host.py
   scripts/agent_host_t3.py
   scripts/pr-complexity.py

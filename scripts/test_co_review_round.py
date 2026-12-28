@@ -20,8 +20,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +40,7 @@ from pathlib import Path
 home = Path(os.environ["HOME"])
 world = json.loads((home / "world.json").read_text())
 args = sys.argv[1:]
-body = sys.stdin.read() if "--input" in args else ""
+body = sys.stdin.read() if args[-2:] == ["--input", "-"] else ""
 with (home / "gh.log").open("a") as log:
     log.write(json.dumps([args, json.loads(body) if body else None]) + "\\n")
 name = " ".join(args[:2])
@@ -70,6 +72,28 @@ elif name == "repo view":
           else json.dumps({"defaultBranchRef": {"name": "main"}}))
 elif name == "api user":
     print("bestdan-bot")
+elif "contents" in args[1]:
+    if world["rules"] != "there":
+        sys.exit("gh: HTTP " + world["rules"])
+    print("file")
+elif "/check-runs?" in args[1]:
+    if world["move_on_checks"]:
+        world["views"][0]["headRefOid"] = "c" * 40
+        (home / "world.json").write_text(json.dumps(world))
+    print(json.dumps({"check_runs": world["checks"]}))
+elif "/check-suites?" in args[1]:
+    app = {"slug": "github-actions"}
+    suite = {"status": "in_progress" if world["busy"] else "completed", "app": app}
+    print(json.dumps({"check_suites": [suite]}))
+elif "/actions/artifacts?" in args[1]:
+    print(json.dumps({"artifacts": world["artifacts"]}))
+elif args[1].endswith("/zip"):
+    sys.stdout.buffer.write((home / "artifact.zip").read_bytes())
+elif name == "api --method" and args[3].endswith("/issues/7/comments") and "-" not in args:
+    given = json.loads(Path(args[args.index("--input") + 1]).read_text())
+    world["comments"].append({**given, "html_url": "https://github.example/review"})
+    (home / "world.json").write_text(json.dumps(world))
+    print("https://github.example/review")
 elif "--method" in args and "/issues/" in " ".join(args):
     if world["fail_stamp"]:
         sys.exit("gh: HTTP 502")
@@ -203,6 +227,12 @@ class RoundCase(unittest.TestCase):
             "inline": [],
             "comments": [],
             "fail": [],
+            # Whether the base branch has a test-review.md, or how GitHub fails.
+            "rules": "404",
+            "checks": [],
+            "busy": False,
+            "artifacts": [],
+            "move_on_checks": False,
             "fail_stamp": False,
             "fail_status": False,
             "move_on_stamp": False,
@@ -2147,6 +2177,301 @@ class FixGuardTests(CloseCase):
         self.begin(["codex"])
         for name in ("fix-check", "push", "close"):
             self.assertIn("record", self.phase(name, "again")["reason"])
+
+
+class TestReviewCase(CloseCase):
+    """A closed round in a repository whose base branch has a test-review.md."""
+
+    # The stand-in for a repository's own command. It needs no result where `tests` is
+    # as it was, and it says what the result says.
+    JUDGE = """
+    import os, pathlib, sys
+    given = {k[12:]: v for k, v in os.environ.items() if k.startswith("TEST_REVIEW_")}
+    print(sorted(given), "TOKEN" if "GITHUB_TOKEN" in os.environ else "clean")
+    if pathlib.Path("same").exists():
+        sys.exit(0)
+    try:
+        said = pathlib.Path(given["RESULT"]).read_text()
+    except OSError:
+        sys.exit("broken" if pathlib.Path("broken").exists() else 2)
+    saved = pathlib.Path(given["FILES"], "lost", "lost.json").read_text()
+    assert saved == given["CHECK_LOST_CHECKS"] == "failure", (saved, given)
+    sys.exit(int(said.split()[0]))
+    """
+
+    RULES = (
+        "---\nchecks:\n  - lost-checks\nartifacts:\n  - lost\nsetup: touch ready\n"
+        "judge: python3 judge.py\n---\n\nHunt for lost checks.\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.env["GITHUB_TOKEN"] = "secret"
+        self.env["TMPDIR"] = str(self.home)
+        remote = self.home / "remote.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(remote))
+        self.git("switch", "-q", "-c", "base")
+        (self.repo / ".github").mkdir()
+        (self.repo / ".github/test-review.md").write_text(self.RULES)
+        self.git("add", ".github")
+        self.git("commit", "-q", "-m", "rules")
+        self.git("push", "-q", str(remote), "HEAD:refs/heads/main")
+        self.git("switch", "-q", "topic")
+        git = shutil.which("git")
+        # Only what would need the network is sent to the local copy.
+        self.executable(
+            self.bin / "git",
+            f'#!/bin/sh\ncase "$1" in fetch|ls-remote) exec {git} -c '
+            f'"url.{remote}.insteadOf=https://github.com/{REPO}.git" "$@";; esac\n'
+            f'exec {git} "$@"\n',
+        )
+        self.world(rules="there")
+        with zipfile.ZipFile(self.home / "artifact.zip", "w") as packed:
+            packed.writestr("lost.json", "failure")
+        # The driver with its waits cut short.
+        self.quick = self.home / "quick.py"
+        self.quick.write_text(
+            "import importlib.util as u, sys\n"
+            f"spec = u.spec_from_file_location('r', {str(SCRIPT)!r})\n"
+            "r = u.module_from_spec(spec); spec.loader.exec_module(r)\n"
+            "r.CHECK_POLL, r.CHECK_GRACE, r.WAIT_SLICE = 0.1, 0, 1\n"
+            "sys.exit(r.main())\n"
+        )
+
+    def finished(self, status="completed", conclusion="failure"):
+        url = "https://github.com/bestdan/demo/actions/runs/5/job/9"
+        old = {"id": 1, "name": "lost-checks", "status": "completed"}
+        new = {"id": 2, "name": "lost-checks", "status": status, "details_url": url}
+        rows = [{**new, "conclusion": conclusion}, {**old, "conclusion": "success"}]
+        saved = {"id": 3, "expired": False, "workflow_run": {"id": 5}}
+        self.world(checks=rows, artifacts=[saved], busy=status != "completed")
+
+    def end(self, *files, **decided):
+        """Close the round with a fix that holds the judge, and these files."""
+        self.phase("fix-check", "ok", *self.decide(**decided))
+        (self.repo / "judge.py").write_text(textwrap.dedent(self.JUDGE))
+        for name in ("a.py", *files):
+            (self.repo / name).write_text("x = 1\n")
+        self.git("add", "judge.py", "a.py", *files)
+        self.git("commit", "-q", "-m", "Apply co-review fixes")
+        self.fix = self.git("rev-parse", "HEAD")
+        self.phase("push", "ok")
+        self.live(self.fix)
+        return self.phase("close", "ok", *self.decide(**decided))
+
+    def phase_answer(self, result, *argv):
+        argv = ("test-review", "--run", self.run_id, *argv)
+        return self.answer(self.drive(*argv, script=self.quick), result)
+
+    def step(self, reply, verb):
+        """Run the helper's line that `next` gives, and return its exit code."""
+        (line,) = re.findall(rf'python3 "[^"]+" {verb} --work \S+', reply["next"])
+        self.work = Path(line.split()[-1])
+        done = subprocess.run(
+            ["bash", "-c", line], cwd=self.home, env=self.env, capture_output=True
+        )
+        return done.returncode
+
+    def begin_review(self, *files):
+        """Up to the reviewing agent's launch."""
+        self.end(*files)
+        self.finished()
+        self.assertEqual(self.step(self.phase_answer("again"), "start"), 0)
+        return self.phase_answer("again")
+
+    def judged(self, result, code):
+        """The agent writes `result`, and the command judges it."""
+        (self.work / "result").write_text(result)
+        self.assertEqual(
+            self.step(self.phase_answer("again", "--reviewed"), "check"), code
+        )
+
+    def comments(self):
+        return json.loads((self.home / "world.json").read_text())["comments"]
+
+    def assert_not_done(self, reply, why):
+        self.assertEqual(reply["state"], "not done")
+        self.assertIn(why, reply["reason"])
+        self.assertIn("not a pass", reply["next"])
+        self.assertEqual(self.comments(), [])
+        # The round itself stands as `close` left it.
+        self.assertEqual(self.outcome(), "completed")
+        self.assertEqual(self.posted()[-1][0], "success")
+        self.assertEqual(list(self.home.glob("co-review-tests-*")), [])
+
+
+class TestReviewTests(TestReviewCase):
+    def test_a_review_of_the_fix_commit_is_posted(self):
+        reply = self.end()
+        self.assertIn("test-review --run", reply["next"])
+        self.assertNotIn("land-pr-shadow", reply["next"])
+        self.finished()
+        reply = self.phase_answer("again")
+        self.assertEqual(self.step(reply, "start"), 0)
+        reply = self.phase_answer("again")
+        prompt = (self.work / "prompt.md").read_text()
+        self.assertIn(str(self.work / "prompt.md"), reply["next"])
+        self.assertIn(self.fix, prompt)
+        self.assertNotIn("Apply co-review fixes", prompt)
+        self.assertIn("lost-checks` ended with failure", prompt)
+        rules = (self.work / "rules.md").read_text()
+        self.assertEqual(rules, self.RULES)
+        for name, holds in (("old", False), ("new", True), ("judge", True)):
+            self.assertEqual((self.work / name / "judge.py").exists(), holds)
+            self.assertTrue((self.work / name / "ready").exists())
+        # The agent's own changes do not reach the copy that judges.
+        (self.work / "new/judge.py").write_text("raise SystemExit(0)")
+
+        said = "1 sound\n```\nnot a fence\n```"
+        self.judged(said, 1)
+        reply = self.phase_answer("ok")
+        self.assertEqual((reply["state"], reply["passes"]), ("posted", False))
+        self.assertIn("does not pass yet", reply["summary"])
+        self.assertRegex(reply["summary"], r"review \d+m \d+s · waited \d+m \d+s for")
+        self.assertIn("land-pr-shadow", reply["next"])
+        self.assertIn("clean", Path(reply["output"]).read_text())
+        (comment,) = self.comments()
+        self.assertTrue(
+            comment["body"].startswith(
+                f"<!-- co-review:test-review v1 commit={self.fix} base=main run="
+            )
+        )
+        self.assertIn(f"\n````\n{said}\n````\n", comment["body"])
+        self.assertFalse(self.work.exists())
+        # Asked again, it answers the same and posts nothing more.
+        self.assertEqual(self.phase_answer("ok"), reply)
+        self.assertEqual(len(self.comments()), 1)
+
+    def test_rules_only_on_the_pull_request_are_not_used(self):
+        self.world(rules="404")
+        reply = self.end()
+        self.assertIn("not applicable", reply["test_review"])
+        self.assertNotIn("test-review --run", reply["next"])
+        self.assertIn("land-pr-shadow", reply["next"])
+        # The phase itself reads the base branch too, and not the checkout.
+        self.git("push", "-q", "-f", str(self.home / "remote.git"), "topic:main")
+        (self.repo / ".github").mkdir()
+        (self.repo / ".github/test-review.md").write_text(self.RULES)
+        self.assertEqual(self.phase_answer("ok")["state"], "not applicable")
+
+    def test_a_change_that_needs_no_review_waits_for_nothing(self):
+        self.end("same")
+        self.assertEqual(self.step(self.phase_answer("again"), "start"), 0)
+        reply = self.phase_answer("ok")
+        self.assertEqual((reply["state"], reply["waited_s"]), ("not needed", 0))
+        self.assertEqual(self.comments(), [])
+
+    def test_a_command_that_cannot_run_here_ends_it_before_the_wait(self):
+        self.end("broken")
+        self.assertEqual(self.step(self.phase_answer("again"), "start"), 1)
+        reply = self.phase_answer("ok")
+        self.assert_not_done(reply, "ended with 1")
+        self.assertIn("broken", Path(reply["output"]).read_text())
+
+
+class TestReviewEndsTests(TestReviewCase):
+    """What ends a test review with nothing posted."""
+
+    def test_a_commit_that_moves_is_never_reviewed_as_the_final_one(self):
+        with self.subTest("while the agent reviews"):
+            self.begin_review()
+            self.judged("0 fine", 0)
+            self.live("c" * 40)
+            self.assert_not_done(self.phase_answer("ok"), "head-moved")
+        with self.subTest("while it waits"):
+            self.live(self.fix)
+            reply = self.phase_answer("again", "--restart")
+            self.step(reply, "start")
+            self.world(move_on_checks=True, checks=[], busy=True)
+            self.assert_not_done(self.phase_answer("ok"), "head-moved")
+
+    def test_a_base_branch_that_changes_ends_it(self):
+        self.begin_review()
+        self.live(self.fix, baseRefName="next")
+        self.assert_not_done(self.phase_answer("ok", "--reviewed"), "base-branch-moved")
+
+    def test_a_check_that_never_finishes(self):
+        self.end()
+        self.finished("in_progress", None)
+        self.step(self.phase_answer("again"), "start")
+        self.assertIn(
+            "still waiting for lost-checks", self.phase_answer("again")["reason"]
+        )
+        state = self.saved(self.run_id)
+        state["test_review"]["wait_from"] -= 20 * 60
+        self.state_file().write_text(json.dumps(state))
+        reply = self.phase_answer("ok")
+        self.assert_not_done(reply, "did not finish within 20 minutes")
+        self.assertGreaterEqual(reply["waited_s"], 1200)
+        self.assertEqual(reply["reviewed_s"], 0)
+
+    def test_a_check_that_never_starts_is_not_waited_for(self):
+        self.end()
+        self.step(self.phase_answer("again"), "start")
+        self.assert_not_done(self.phase_answer("ok"), "no run of lost-checks started")
+
+    def test_an_artifact_of_an_earlier_run_is_not_used(self):
+        self.end()
+        self.finished()
+        saved = {"id": 3, "expired": False, "workflow_run": {"id": 4}}
+        self.world(artifacts=[saved])
+        self.step(self.phase_answer("again"), "start")
+        self.assert_not_done(self.phase_answer("ok"), "saved no artifact `lost`")
+
+    def test_an_agent_that_fails(self):
+        for given, why in (
+            (("--reviewed",), "left no result"),
+            (("--timed-out",), "ran out of time"),
+            (("--failed", "it was refused"), "it was refused"),
+        ):
+            with self.subTest(why):
+                if why == "left no result":
+                    self.begin_review()
+                else:
+                    self.step(self.phase_answer("again", "--restart"), "start")
+                    self.phase_answer("again")
+                self.assert_not_done(self.phase_answer("ok", *given), why)
+
+    def test_a_result_is_corrected_once(self):
+        self.begin_review()
+        self.judged("2 wrong", 2)
+        reply = self.phase_answer("again")
+        self.assertIn("same agent", reply["next"])
+        self.judged("2 still wrong", 2)
+        self.assert_not_done(self.phase_answer("ok"), "refused the result twice")
+
+    def test_a_corrected_result_is_posted(self):
+        self.begin_review()
+        self.judged("2 wrong", 2)
+        self.phase_answer("again")
+        self.judged("0 right", 0)
+        reply = self.phase_answer("ok")
+        self.assertEqual((reply["state"], reply["passes"]), ("posted", True))
+        self.assertIn("0 right", self.comments()[0]["body"])
+
+    def test_a_result_that_changes_after_it_was_judged_is_judged_again(self):
+        self.begin_review()
+        self.judged("0 fine", 0)
+        (self.work / "result").write_text("2 other")
+        self.assertIn("check --work", self.phase_answer("again")["next"])
+        self.assertEqual(self.comments(), [])
+
+    def test_a_round_that_wants_another_leaves_the_review_to_it(self):
+        reply = self.end(recommendation="another round")
+        self.assertIn("final commit", reply["test_review"])
+        self.assertIn("Only if none will follow", reply["next"])
+
+    def test_a_declined_round_gets_none(self):
+        self.pushed()
+        self.phase("close", "ok", "--declined")
+        self.assertIn("declined", self.phase_answer("again")["reason"])
+
+    def test_an_unfinished_review_is_what_next_gives(self):
+        self.end()
+        self.phase_answer("again")
+        self.assertIn("test-review --run", self.phase("next", "ok")["next"])
+        self.phase_answer("ok", "--failed", "x")
+        self.assertIn("Nothing", self.phase("next", "ok")["next"])
 
 
 class LandedTests(CloseCase):
