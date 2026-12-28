@@ -7,9 +7,11 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Optional
 from unittest import mock
@@ -85,6 +87,37 @@ def resolve(caps: dict, *extra: str, reviewer: str = "codex", pin: str = PIN) ->
     return run(
         ["resolve", "--route", "t3", "--reviewer", reviewer, "--pin", pin, *extra], caps
     )
+
+
+class BareSpecEffortTests(unittest.TestCase):
+    def test_constant_agrees_with_select_coder(self) -> None:
+        skills = HERE.parent / "skills" / "select-coder"
+        picks: Dict[str, Counter] = {}
+        for model, effort in re.findall(
+            r"`(?:opus|codex):([a-z0-9.-]+)`\*? \((\w+), normal\)",
+            (skills / "matrix.md").read_text(),
+        ):
+            picks.setdefault(model, Counter())[effort] += 1
+        self.assertTrue(picks, "no picks read from matrix.md")
+        expected = {}
+        for model, counts in picks.items():
+            # A review has no task label, so take the model's usual effort.
+            (effort, most), *rest = counts.most_common()
+            self.assertTrue(not rest or rest[0][1] < most, f"{model} has a tie")
+            expected[model] = effort
+        fallbacks = re.search(
+            r"the (\w+) ([\d.]+) and (\w+) ([\d.]+) fallbacks need `(\w+)`",
+            (skills / "SKILL.md").read_text(),
+        )
+        assert fallbacks is not None, "no fallback efforts read from SKILL.md"
+        first, first_version, second, second_version, effort = fallbacks.groups()
+        for name, version in ((first, first_version), (second, second_version)):
+            model = f"claude-{name.lower()}-{version.replace('.', '-')}"
+            expected[model] = effort
+        self.assertEqual(
+            cr.reviewer_options.__globals__["_BARE_SPEC_EFFORT"],
+            {m: e for m, e in expected.items() if e != "medium"},
+        )
 
 
 class ResolveTests(unittest.TestCase):
@@ -272,6 +305,18 @@ class ResolveTests(unittest.TestCase):
         code, result = resolve({"providers": [provider]})
         self.assertEqual((code, result["status"]), (3, "provider_unavailable"))
         self.assertIn("no normal value for serviceTier", result["detail"])
+
+    def test_model_without_the_target_effort_or_lower_is_skipped(self) -> None:
+        provider = codex([])
+        provider["models"] = [
+            {"id": PIN, "options": [{"id": "reasoningEffort", "values": ["high"]}]}
+        ]
+        code, result = resolve({"providers": [provider]})
+        self.assertEqual(
+            (code, result["status"], result["model"]),
+            (3, "provider_unavailable", None),
+        )
+        self.assertIn("no reasoningEffort at or below medium", result["detail"])
 
     def test_served_pin_on_second_runnable_instance_beats_approved_replacement(
         self,

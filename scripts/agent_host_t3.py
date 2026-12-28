@@ -92,7 +92,8 @@ _NORMAL_OPTIONS: dict[str, str | bool] = {
 }
 _EFFORT_LEVELS = ("off", "none", "minimal", "low", "medium", "high", "xhigh")
 
-# Non-medium bare-spec picks from skills/select-coder/matrix.md.
+# Non-medium bare-spec picks from skills/select-coder; test_co_review_route.py
+# fails when they drift.
 _BARE_SPEC_EFFORT = {
     "gpt-6.3-astra": "high",
     "claude-fable-5-2": "high",
