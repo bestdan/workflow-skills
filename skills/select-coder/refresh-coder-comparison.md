@@ -119,6 +119,8 @@ either. Update in this order:
    agree; they are the copy a caller actually reads.
 2. **The routing table.** Substitute models within a row before reordering rows.
    Reordering is a claim that the ranking changed; substitution usually isn't.
+   Give every candidate an effort and a speed: re-read the per-effort scores, and
+   keep the speed `normal`, which is an owner decision and not a finding.
 3. **The model tables.** One correctness figure per row, in the matrix's
    existing units, with `*` on vendor-reported numbers.
 4. **The operational modifiers**, if a pilot run or a published evaluation
