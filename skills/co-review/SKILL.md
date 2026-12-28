@@ -165,7 +165,7 @@ label is the only signal of how hard each finding is meant to land.
 
 ## Steps
 
-1. **Choose the path.** When Codex leads the session, start with [the written steps](references/written-steps.md), which say what they replace below. Every other round goes to step 2. The plugin path is `${CLAUDE_PLUGIN_ROOT}`: type it wherever a reference or playbook shows the variable, which is filled in only in this file.
+1. **Set the plugin path.** It is `${CLAUDE_PLUGIN_ROOT}`, filled in only here: type it where another file shows the variable. **Codex does not fill it in:** type the absolute path, symlinks followed, of the folder holding `skills/` and `scripts/`, and read [its rules](references/routes.md#when-codex-leads) before step 2.
 
 2. **Prepare the round.** Run this from the session's checkout, unsandboxed:
 

@@ -2,7 +2,7 @@
 
 `grok` is a built-in default reviewer. It is xAI's official terminal coding agent ([`xai-org/grok-build`](https://github.com/xai-org/grok-build), Apache-2.0), pinned here to **`grok-4.6`** — so its voice is xAI's, distinct from Claude (the main agent), OpenAI (`codex`), Gemini (`agy`), GitHub-routed (`copilot`), and open-weight DeepSeek (`crush`). It is the sixth vendor lineage in the pool, which is the whole reason it earns a slot.
 
-Its dispatch line is rendered by `scripts/coreview-dispatch.py command grok` ([written steps](../references/written-steps.md#step-5-start-the-reviewers), **Reviewer input and commands**); this file says why that line has the shape it has, including its gates.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command grok`, which `launch` runs; this file says why that line has the shape it has, including its gates.
 
 If `grok` errors or isn't runnable, note it and skip — a missing reviewer is never fatal.
 

@@ -26,7 +26,7 @@ The reviewer command is **invariant**: everything that varies per PR (the diff a
 - `co-review-round.py`, the round driver. It runs the pre-flights, guards, bot wait, scoring, recorder, stamp and status itself, so none of those scripts needs a grant.
 - `coreview-reviewer-gate.py`, for the gates `launch` asks for.
 - `coreview-input-lock.py`, which sits **inside** a dispatch line, at the head of the `agy` and `grok` chains. Where the grant does not apply it takes those two reviewers' dispatches down with it, as a denied `date` stamp does.
-- `coreview-codex-access.py`, the whole of codex's line in a repo with [repo access](../reviewers/codex.md#repo-access). When it is denied, `coreview-dispatch.py command codex --diff-only` prints the ordinary line.
+- `coreview-codex-access.py`, the whole of codex's line in a repo with [repo access](../reviewers/codex.md#repo-access). When it is denied, `launch --diff-only codex`, which the entry names, gives the ordinary line.
 - `tree-drift-guard.sh`, for the tree check before a fix commit.
 - `land-pr-shadow.sh`, for [shadow landing](shadow-landing.md).
 

@@ -23,12 +23,10 @@ Usage:
   co-review-round.py close --run <id> (--decisions <file> | --declined)
   co-review-round.py abort --run <id> --reason <text>
   co-review-round.py next (--run <id> | --pr <number or URL>)
-  co-review-round.py save-reply --run <id> --child <child id>
-      (--reviewer <name> | --reconciler) [--attempt <n>]
 
 Run every phase from the session's own checkout. `prepare`, `launch`,
 `collect`, `record`, `fix-check`, `push`, `post`, `close` and `abort` need the
-network, so run them outside the sandbox; `next` only reads. `save-reply` needs to be outside it only for a T3 child.
+network, so run them outside the sandbox; `next` only reads.
 
 The last output line is one JSON object:
 
@@ -114,9 +112,9 @@ collect
   --started, --ended
               when that review began and ended. Without them its duration is null.
   --finished <reviewer>[=<child id>]
-              its task ended, whatever it printed. The child ID is the one that
-              `save-reply` takes, for a reviewer the host ran. Without it, the
-              file already saved as the entry's `output` is read.
+              its task ended, whatever it printed. The child ID is for a reviewer
+              the host ran, as in "Child IDs" below. Without it, the file already
+              saved as the entry's `output` is read.
   --timed-out <reviewer>
               you stopped waiting and cancelled it. Its output is not read.
   --failed <reviewer>[=<reason>]
@@ -128,8 +126,8 @@ collect
 
 record
   Takes the reconciler's reply to the ledger, the PR's stamp and the final status.
-  It copies and checks the reply as `save-reply` does, so only this run's own
-  child is read, and says whether the tree changed while the child ran. A PR that
+  It copies and checks the reply as "Child IDs" below says, so only this run's
+  own child is read, and says whether the tree changed while the child ran. A PR that
   moved ends the round before anything is written.
   The three writes do not wait for each other: when one fails, the others are
   still made, and the answer is `again`, with the reason in `failed`. The first
@@ -139,8 +137,8 @@ record
   A read-only round writes only the ledger, and `ok` ends it. A --post round also
   writes only the ledger here: its stamp waits for `close`.
   Once the ledger write has been tried, the grades cannot change.
-  --child, --attempt
-              as for `save-reply`.
+  --child     the reconciler's ID, as in "Child IDs" below.
+  --attempt   which launch of the reconciler this is, from 1.
   --stopped   as for `collect`, for the reconciler.
   --model     the model the host says ran. It is used only when the child's own
               transcript names none, as on T3. Give it on the first call: once the
@@ -223,19 +221,12 @@ next
         a question. A round that began on another plugin version cannot go on, so it
         is only listed.
 
-save-reply
-  Copies a finished child's reply to the file the later steps read, so nobody
-  types it out again: <reviewer>.<run id>.out for a hosted reviewer, and
+Child IDs
+  `collect` and `record` copy a finished child's reply themselves, so nobody types it
+  out again: to <reviewer>.<run id>.out for a hosted reviewer, and to
   reconciler.<run id>.json for the reconciler, both in ~/.claude/co-review-input.
-  Works for any run the recorder knows, whether or not `prepare` started it.
-  `collect` does the same for the reviewers that `launch` gave out, and `record`
-  for the reconciler that `collect` gave out.
-  --child    the ID the host gave the child: a Claude sub-agent's agent ID, a T3
-             child thread's ID, or the path Codex's `spawn_agent` returned.
-  --attempt  which launch of that child this is, from 1.
-  --stopped  as for `record`.
-  --asked    this Codex child has already been asked to send its message again, so
-             another refusal gives its next attempt.
+  A child's ID is what its host gave: a Claude sub-agent's agent ID, a T3 child
+  thread's ID, or the path that Codex's `spawn_agent` returned.
   The child's launch prompt must hold its marker, alone on a line:
       co-review-child: run=<run id> reviewer=<name> attempt=<n>
       co-review-child: run=<run id> role=reconciler attempt=<n>
@@ -298,7 +289,6 @@ SELF = Path(os.path.abspath(__file__))
 SCRIPTS = SELF.parent
 SKILL = SCRIPTS.parent / "skills" / "co-review"
 GUARDS = SKILL / "references" / "pr-guards.md"
-WRITTEN_STEPS = SKILL / "references" / "written-steps.md"
 
 PR_FIELDS = (
     "title,body,files,additions,deletions,baseRefName,baseRefOid,"
@@ -480,8 +470,8 @@ def saved_round(run_id: str) -> Dict[str, Any]:
     if not isinstance(state, dict):
         stop(
             f"run {run_id} has no round.json, so `prepare` did not start it",
-            "Continue it with the written steps. To end it, post the status as "
-            f"{SKILL / 'references' / 'status.md'} says.",
+            "Start a new round with `prepare`. On the same head, its status replaces "
+            "any that this run left pending.",
         )
     return state
 
@@ -1420,7 +1410,7 @@ def next_step(args: argparse.Namespace) -> NoReturn:
     )
 
 
-# --- save-reply -------------------------------------------------------------
+# --- a child's reply --------------------------------------------------------
 
 MARKER = "co-review-child:"
 # A Codex sub-agent's ID is a path, such as /root/reconciler.
@@ -1681,26 +1671,18 @@ def codex_reply(
     )
 
 
-def unbound_step(
-    run_id: str,
-    reviewer: Optional[str],
-    attempt: int,
-    step: str,
-    by_hand: bool = False,
-) -> str:
-    """What the lead does next, for a refusal that needs no other launch. `by_hand` is
-    `save-reply`, which names its one child in other flags."""
+def unbound_step(run_id: str, reviewer: Optional[str], attempt: int, step: str) -> str:
+    """What the lead does next, for a refusal that needs no other launch."""
     if step == "ask":
         # It must not quote the marker, or say whose it is: a child with another's
         # prompt could then copy it.
         return (
             'Ask the same child, with `followup_task`, exactly this: "Send your whole '
             "final message again, starting with the marker line from your own launch "
-            'prompt." When it has finished, run the same command again'
-            + (", with `--asked` added." if by_hand else ".")
+            'prompt." When it has finished, run the same command again.'
         )
     if step == "wait":
-        flag = f"--stopped {reviewer}" if reviewer and not by_hand else "--stopped"
+        flag = f"--stopped {reviewer}" if reviewer else "--stopped"
         return (
             "Wait for it with `wait_agent`, then run the same command again. If "
             f"`list_agents` does not show it as running, add: {flag}"
@@ -1715,8 +1697,7 @@ def unbound_step(
         "Run this from the Codex session that started the child. If this is that "
         "session, its children cannot be read, and "
         + (
-            "the review has failed"
-            + ("." if by_hand else f": give --failed {reviewer}=unreadable.")
+            f"the review has failed: give --failed {reviewer}=unreadable."
             if reviewer
             else "the review is incomplete: end the round as step 8 of SKILL.md says."
         )
@@ -1945,37 +1926,6 @@ def copy_reply(
         said = checked_verdicts(run_id, said, native)
         name = f"reconciler.{run_id}.json"
     return replace_private(name, (said.rstrip("\n") + "\n").encode()), reply
-
-
-def save_reply(args: argparse.Namespace) -> NoReturn:
-    try:
-        path, _ = copy_reply(
-            args.run, args.child, args.attempt, args.reviewer, args.stopped
-        )
-    except record.InputError as exc:
-        stop(str(exc), "Check the run ID, or the file it names.")
-    except Unbound as exc:
-        # Nothing is remembered here, so the lead counts its own launches.
-        whose = (args.run, args.reviewer)
-        if exc.step == "relaunch" or (exc.step == "ask" and args.asked):
-            step = (
-                "Launch the child again as its next attempt, with task name "
-                f"{task_name(*whose, args.attempt + 1)}, `fork_turns` `none`, and this "
-                "line in its prompt, which must ask for the same line first in its "
-                f"final message: {marker_line(*whose, args.attempt + 1)}."
-            )
-        else:
-            step = unbound_step(*whose, args.attempt, exc.step, by_hand=True)
-        refuse(exc.reason, f"{step}{'' if step.endswith('.') else '.'}")
-    raise Done(
-        "ok",
-        run_id=args.run,
-        saved=path,
-        next="Append the closing stamp if it is not there yet, then classify the file."
-        if args.reviewer
-        else f'Continue from item 4 of "Record the grades" in {WRITTEN_STEPS}, with '
-        "this file as the reconciler's array.",
-    )
 
 
 # --- launch -----------------------------------------------------------------
@@ -4963,15 +4913,6 @@ def parse(argv: List[str]) -> argparse.Namespace:
     which = p.add_mutually_exclusive_group(required=True)
     which.add_argument("--run")
     which.add_argument("--pr", metavar="NUMBER or URL")
-    p = phases.add_parser("save-reply", allow_abbrev=False)
-    p.add_argument("--run", required=True)
-    p.add_argument("--child", required=True, help="the ID the host gave the child")
-    who = p.add_mutually_exclusive_group(required=True)
-    who.add_argument("--reviewer", help="the hosted reviewer's config name")
-    who.add_argument("--reconciler", action="store_true")
-    p.add_argument("--attempt", type=int, default=1)
-    p.add_argument("--stopped", action="store_true", help="Codex shows it stopped")
-    p.add_argument("--asked", action="store_true", help="it was asked to send it again")
     args = parser.parse_args(own)
     if rest and args.phase != "prepare":
         parser.error(f"{args.phase} takes no /co-review arguments")
@@ -4986,15 +4927,12 @@ def parse(argv: List[str]) -> argparse.Namespace:
     if args.phase == "post" and not args.approved:
         if args.event or args.comment_requested_by_user:
             parser.error("--event and --comment-requested-by-user need --approved")
-    if args.phase in ("record", "save-reply"):
+    if args.phase == "record":
         if args.attempt < 1:
             parser.error("--attempt counts from 1")
         # Both go into a path.
         if not CHILD_ID.fullmatch(args.child):
             parser.error(f"--child {args.child!r} is not a child ID")
-        reviewer = getattr(args, "reviewer", None)
-        if reviewer and not re.fullmatch(r"\w[\w.-]*", reviewer):
-            parser.error(f"--reviewer {reviewer!r} is not a reviewer name")
     if args.phase == "collect":
         for name, child in args.finished:
             if child and not CHILD_ID.fullmatch(child):
@@ -5032,7 +4970,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         "close": close,
         "abort": abort,
         "next": next_step,
-        "save-reply": save_reply,
     }[args.phase]
     try:
         try:

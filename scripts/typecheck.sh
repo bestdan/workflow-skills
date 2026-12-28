@@ -81,36 +81,31 @@ STRICT_FILES=(scripts/research-spike.py)
 # as bare `python3` by skills/local-review/SKILL.md and README.md,
 # coreview-rule-drift.py is invoked through ${CLAUDE_PLUGIN_ROOT} by
 # skills/co-review/SKILL.md and commands/doctor.md, diff-anchor-check.py is
-# invoked the same way by skills/co-review/SKILL.md step 12,
-# coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
+# run by co-review-round.py,
+# coreview-reviewer-gate.py by the same driver, or from the book gate line it prints,
 # with coreview_classify.py, its output classifier,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
 # coreview-codex-access.py, which runs codex in a repo opted in to repo access,
 # from the command line coreview-dispatch.py prints,
-# co-review-record.py is the reviewer-ledger write /co-review invokes the
-# same way, co-review-record-inputs.py, which builds that write's inputs and
-# loads it, the same way, coreview-input-lock.py the same way by
-# skills/co-review/SKILL.md and its agy/grok reviewer files,
-# co-review-ledger-sync.py the same way by commands/co-review-stats.md and
-# commands/doctor.md, co-review-stamp.py the same way by
-# skills/co-review/references/stamping.md, co-review-status.py the same way by
-# skills/co-review/references/status.md, co-review-carry.py the same way by
-# the same file, co-review-route.py the same way by
-# skills/co-review/references/routes.md, co-review-args.py the same way by
-# skills/co-review/references/written-steps.md, co-review-round.py, the round
-# driver, which runs or loads most of these, by skills/co-review/SKILL.md step 2,
-# co-review-stats.py the same way by commands/co-review-stats.md,
+# co-review-record.py is the reviewer-ledger write co-review-round.py makes,
+# co-review-record-inputs.py, which builds that write's inputs and
+# loads it, by the same driver, coreview-input-lock.py from the agy and grok lines
+# that coreview-dispatch.py prints,
+# co-review-ledger-sync.py through ${CLAUDE_PLUGIN_ROOT} by commands/co-review-stats.md and
+# commands/doctor.md, co-review-round.py, the round driver, by
+# skills/co-review/SKILL.md step 2, and co-review-stamp.py, co-review-status.py,
+# co-review-carry.py, co-review-route.py and co-review-args.py, which the driver
+# runs or loads,
+# co-review-stats.py through ${CLAUDE_PLUGIN_ROOT} by commands/co-review-stats.md,
 # co-review-snapshot.py, which copies the reviewed commit out of the repo, by
-# coreview-codex-access.py and by
-# skills/co-review/references/reaching-the-prs-branch.md,
+# coreview-codex-access.py and co-review-round.py,
 # co-review-snapshot-reader.py, the only file tool codex gets in that copy, by
 # coreview-codex-access.py and, through the MCP config it writes, by codex,
 # final-head-check.py, which loads co-review-evidence.py, the same way by
 # skills/deliver-task/SKILL.md step 7,
 # coder-line-check.py the same way by skills/select-coder/when-to-route.md,
-# pr-complexity.py the same way by
-# skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
-# loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
+# pr-complexity.py by co-review-round.py, coreview-reviewer-diff.py, which
+# loads pr-complexity.py, by the same driver,
 # land-pr.py, the lander, which runs
 # from the installed plugin, and merge-tier.py and co-review-evidence.py, which
 # it loads from there, merge-audit.py, the weekly audit, and review-queue.py,

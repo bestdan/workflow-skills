@@ -4,7 +4,7 @@ For any hosted agy model, follow the [hosted input rules](../references/routes.m
 
 `agy` is a built-in default reviewer. Unlike `codex`, it talks to a cloud backend, so it **requires an Antigravity login** and **network access** — its invocation cannot run inside a restrictive Bash sandbox. If `agy` errors with `not logged into Antigravity` or a network/permission failure, treat it like any missing reviewer: note it, skip it, never fatal.
 
-Its dispatch line is rendered by `scripts/coreview-dispatch.py command agy` ([written steps](../references/written-steps.md#step-5-start-the-reviewers), **Reviewer input and commands**); this file says why that line has the shape it has, including its **Pre-flight gates**.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command agy`, which `launch` runs; this file says why that line has the shape it has, including its **Pre-flight gates**.
 
 ## Auth has a storage split that bites headless/SSH sessions — probe before dispatching
 

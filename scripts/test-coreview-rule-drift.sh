@@ -632,17 +632,12 @@ else
   fail "a reviewer-only setup did not report the shared rules (rc=$RC): $OUT"
 fi
 
-# --- 11. every plugin script a Claude lead runs is granted by the skill -----
+# --- 11. every plugin script the skill has the agent run is granted -----
 # No settings rule can approve a plugin script: the quoted path is one shell
 # token carrying the version, and the matcher only compares whole tokens. So
 # each invocation must have an `allowed-tools` entry in SKILL.md whose prefix
 # is exactly the invocation's program and path. A script added without one is
 # denied silently under `--non-interactive`.
-#
-# BY_HAND lists the exceptions: scripts the driver runs for a Claude lead and
-# only a Codex lead types, from written-steps.md and the references it links.
-# Codex does not read `allowed-tools`, so a grant would help no one. SKILL.md
-# itself may name none of them, and an entry with no invocation left is stale.
 #
 # Every reference to a plugin script is extracted with whatever single word
 # precedes it, quoted or not. An unquoted path or a `bash …` prefix is a form no
@@ -652,32 +647,16 @@ fi
 # backtick the path to fix it.
 
 SKILL_MD="$ROOT/skills/co-review/SKILL.md"
-BY_HAND="await-pr-review.sh co-review-args.py co-review-carry.py
-co-review-evidence.py co-review-record-inputs.py co-review-route.py
-co-review-snapshot.py co-review-stamp.py co-review-status.py
-co_review_verdicts.py coreview-config-dir.sh coreview-dispatch.py
-coreview-pr-guard.py coreview-preflight.sh diff-anchor-check.py
-pr-complexity.py pr-fix-guard.sh"
 INVOCATION_RE='([A-Za-z0-9_./-]+ )?"?\$\{CLAUDE_PLUGIN_ROOT\}/scripts/[A-Za-z0-9_.-]+\.(sh|py)"?'
 invocations=$(grep -ohE "$INVOCATION_RE" \
   "$SKILL_MD" "$ROOT"/skills/co-review/reviewers/*.md \
   "$ROOT"/skills/co-review/references/*.md | sort -u)
-in_skill=$(grep -ohE "$INVOCATION_RE" "$SKILL_MD" | sort -u)
 bad=0
 granted=0
-used=" "
 while IFS= read -r inv; do
   [ -n "$inv" ] || continue
-  name=${inv##*/}
-  name=${name%\"}
   if grep -qxF "  - Bash($inv:*)" "$SKILL_MD"; then
     granted=$((granted + 1))
-    if grep -qwF -- "$name" <<<"$BY_HAND"; then
-      fail "BY_HAND lists a script SKILL.md grants: $name"
-      bad=$((bad + 1))
-    fi
-  elif grep -qwF -- "$name" <<<"$BY_HAND" && ! grep -qxF -- "$inv" <<<"$in_skill"; then
-    used="$used$name "
   else
     fail "no allowed-tools grant in SKILL.md (unquoted, other interpreter, or missing) for: $inv"
     bad=$((bad + 1))
@@ -685,17 +664,8 @@ while IFS= read -r inv; do
 done <<EOF
 $invocations
 EOF
-for name in $BY_HAND; do
-  case "$used" in
-    *" $name "*) ;;
-    *)
-      fail "BY_HAND lists a script no file runs any more: $name"
-      bad=$((bad + 1))
-      ;;
-  esac
-done
 if [ "$bad" -eq 0 ] && [ "$granted" -gt 0 ]; then
-  pass "every plugin-script invocation is granted ($granted) or typed only by a Codex lead"
+  pass "every plugin-script invocation is granted ($granted)"
 fi
 
 # --- 12. --teardown: live, stale-version, and absent teardown rules ---------

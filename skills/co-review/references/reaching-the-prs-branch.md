@@ -1,8 +1,7 @@
 # Reaching the PR's branch
 
 Two questions the default disposition has to answer before it spends anything on
-reviewers. `co-review-round.py prepare` acts on both, and so do
-the [written steps](written-steps.md#the-pre-flights); this file holds the reasoning.
+reviewers. `co-review-round.py prepare` acts on both; this file holds the reasoning.
 
 ## Why staleness checks `headRefName`
 
@@ -55,78 +54,36 @@ approval nobody is there to give unattended. Unattended, the helper runs with
 enter and nobody would remove. Every other `none` stops the run; the reasons
 are listed in `scripts/reach-pr-branch.sh`'s header.
 
-After a handoff, re-run the pre-flights with `--after-route` to confirm `ok`.
+After a handoff, re-run `prepare` with `--after-route` to confirm `ok`.
 The re-run catches a harness without the hook, where `EnterWorktree` with
 `name` cuts a new branch rather than attaching this one. If the session
 cannot reach the PR checkout, use the fallback from the session's actual root.
 
 ## Reviewing without a handoff
 
-With `--no-handoff`, `coreview-preflight.sh` still checks whether the PR
+With `--no-handoff`, `prepare` still checks whether the PR
 branch is checked out at the session root. If it is elsewhere, absent or
-unverified, `action=review-read-only` skips fetching branches for checkout,
+unverified, the round becomes `read-only`. It skips fetching branches for checkout,
 worktree creation, branch switching, and the checkout's freshness and
 conflict checks. Continue in the same session, even if a PR worktree exists.
 Using a per-command `cd`, `workdir` or `git -C` does not move the session root.
 
 The fallback is attended-only. Under `--non-interactive`, the same case is a
-`hard-error` with `reason=no-handoff`, as a missing route was before the
-fallback existed. A read-only review applies no fix and posts no stamp or
+`stop`. A read-only review applies no fix and posts no stamp or
 `co-review` status, so an unattended caller would read a finished run as a
 review that never reached the PR. Ending the run lets `/deliver-task` park the
 task as `co-review unavailable` instead.
 
-`co-review-round.py prepare` runs this fallback itself, and answers with
-`mode: read-only`. Then `files` holds the PR's files, `capture` the folder with
-`capture.json`, and the round ends after `record`. The two parts below are the same
-work by hand, except that the last item says how every such review is reported.
+`prepare` answers with `mode: read-only`. `files` holds the PR's files at the pinned head,
+and `capture` the folder with `capture.json`, which lists links and other skipped paths.
+The round ends with the report at step 9 of `SKILL.md`.
 
-### Pin the review inputs (step 3)
-
-Use the full `baseRefOid` and `headRefOid` from the PR metadata. Fetch the
-GitHub compare diff by those two IDs. Use the run's `<RAW>` path from
-[generated files](generated-files.md) and a private scratch directory.
-
-```bash
-gh api -H 'Accept: application/vnd.github.diff' 'repos/<owner>/<name>/compare/<baseRefOid>...<headRefOid>' > "<RAW>"
-```
-
-If that call fails, report the error without reviewing unpinned bytes. A
-successful empty diff has no changes to review. For file context, check that
-the pinned commit exists with `git --no-replace-objects cat-file -e '<headRefOid>^{commit}'`.
-If absent, fetch the exact head into the object store without updating a
-branch or checking anything out. Use the fetch URL of an existing remote
-for the PR repository if one matches `<owner>/<name>`. Otherwise use
-`https://github.com/<owner>/<name>.git`.
-
-```bash
-git fetch --no-tags --no-write-fetch-head '<PR-repo-fetch-url>' '<headRefOid>'
-```
-
-Capture the diff and tracked files at that commit using the existing snapshot
-helper. The `path` in its JSON receipt contains `raw.diff`, `capture.json`
-and `files/`. If capture fails, report the error and stop the review.
-
-```bash
-GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py" --store "<scratch>" capture --mode pr --head '<headRefOid>' --raw-diff "<RAW>"
-```
-
-### Reconcile and report in chat (steps 4–9)
-
-- Feed the capture's `raw.diff` to scope scoring, generated-file filtering
-  and both review passes. Omit `--root` for scoring and filtering, as in
-  `--post`. Use the capture's `files/` for the main review's and reconciler's
-  file context, including project conventions, and `capture.json` for links
-  and other skipped paths. Step 8 still fingerprints the invoking checkout
-  to detect accidental edits. Keep that data out of the review itself.
-- Reuse the configured built-in reviewers. If configuration is absent, use
-  the unattended default in step 4 without prompting or writing config.
-  Skip any custom reviewer without explicit approval.
-  Reconcile the normal sources and verify any older comment still applies at
-  the pinned head before endorsing it.
+- Read the PR's files, project conventions included, only from `files`. The checkout is
+  not at the PR's head.
+- Skip any custom reviewer without explicit approval. Verify that any older comment still
+  applies at the pinned head before endorsing it.
 - Show the PR and reviewed head, every reconciled finding, suggested fixes
   and checks. Label high and medium fixes and checkout-dependent validation
-  as deferred. If either list is empty, say so. Record locally as usual.
-  End before the fix, verification, commit, push or landing steps and skip
-  GitHub status and stamp writes. Posting a GitHub review requires the
-  explicit `--post` disposition.
+  as deferred. If either list is empty, say so.
+  End before the fix, verification, commit, push or landing steps.
+  Posting a GitHub review requires the explicit `--post` disposition.

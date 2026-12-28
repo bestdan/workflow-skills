@@ -535,32 +535,6 @@ class GuardTests(unittest.TestCase):
 
 
 class SkillGuardTests(unittest.TestCase):
-    def test_step_three_saves_only_successful_nonempty_pr_diff(self):
-        steps = (SKILL_DIR / "references" / "written-steps.md").read_text()
-        self.assertRegex(
-            steps,
-            r"Save `gh pr diff <n> --repo <owner>/<name>` to an absolute file in a "
-            r"fresh private temp directory for this run\. On failure or empty output, "
-            r"discard the file and stop\.",
-        )
-
-    def test_scope_rechecks_even_without_reviewers_and_scores_saved_diff(self):
-        steps = (SKILL_DIR / "references" / "written-steps.md").read_text()
-        scope = re.search(r"(?ms)^### Step 6: .*?(?=^### )", steps)
-        self.assertIsNotNone(scope)
-        assert scope is not None
-        self.assertRegex(
-            scope.group(),
-            r"dispatch` with the pinned head and base after the bot wait, "
-            r"even if step 5 launched nobody, and stop on failure\.",
-        )
-        self.assertIn(
-            'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"', scope.group()
-        )
-        complexity = (SKILL_DIR / "references" / "complexity.md").read_text()
-        self.assertIn('--diff-file "<step-3-saved-diff>"', complexity)
-        self.assertNotIn("gh pr diff", complexity)
-
     def test_post_push_reversal_overrides_recommendation_before_evidence(self):
         skill = (SKILL_DIR / "SKILL.md").read_text()
         step = re.search(
