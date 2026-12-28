@@ -7,9 +7,11 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Optional
 from unittest import mock
@@ -85,6 +87,37 @@ def resolve(caps: dict, *extra: str, reviewer: str = "codex", pin: str = PIN) ->
     return run(
         ["resolve", "--route", "t3", "--reviewer", reviewer, "--pin", pin, *extra], caps
     )
+
+
+class BareSpecEffortTests(unittest.TestCase):
+    def test_constant_agrees_with_select_coder(self) -> None:
+        skills = HERE.parent / "skills" / "select-coder"
+        picks: Dict[str, Counter] = {}
+        for model, effort in re.findall(
+            r"`(?:opus|codex):([a-z0-9.-]+)`\*? \((\w+), normal\)",
+            (skills / "matrix.md").read_text(),
+        ):
+            picks.setdefault(model, Counter())[effort] += 1
+        self.assertTrue(picks, "no picks read from matrix.md")
+        expected = {}
+        for model, counts in picks.items():
+            # A review has no task label, so take the model's usual effort.
+            (effort, most), *rest = counts.most_common()
+            self.assertTrue(not rest or rest[0][1] < most, f"{model} has a tie")
+            expected[model] = effort
+        fallbacks = re.search(
+            r"the (\w+) ([\d.]+) and (\w+) ([\d.]+) fallbacks need `(\w+)`",
+            (skills / "SKILL.md").read_text(),
+        )
+        assert fallbacks is not None, "no fallback efforts read from SKILL.md"
+        first, first_version, second, second_version, effort = fallbacks.groups()
+        for name, version in ((first, first_version), (second, second_version)):
+            model = f"claude-{name.lower()}-{version.replace('.', '-')}"
+            expected[model] = effort
+        self.assertEqual(
+            cr.reviewer_options.__globals__["_BARE_SPEC_EFFORT"],
+            {m: e for m, e in expected.items() if e != "medium"},
+        )
 
 
 class ResolveTests(unittest.TestCase):
@@ -213,6 +246,77 @@ class ResolveTests(unittest.TestCase):
             reviewer="crush",
         )
         self.assertEqual(r["status"], "ok")
+
+    def test_explicit_claude_provider_uses_advertised_options(self) -> None:
+        provider = codex([], driverKind="claudeAgent", providerInstanceId="claude")
+        effort = {
+            "id": "effort",
+            "values": ["low", "medium", "high", "xhigh"],
+            "default": "low",
+        }
+        speed = {"id": "fastMode", "values": [True, False], "default": True}
+        provider["models"] = [
+            {"id": "claude-opus-5-5", "options": [effort, speed]},
+            {"id": "claude-opus-5-6", "options": [effort]},
+        ]
+        for model, expected in (
+            ("claude-opus-5-5", {"effort": "xhigh", "fastMode": False}),
+            ("claude-opus-5-6", {"effort": "medium"}),
+        ):
+            with self.subTest(model=model):
+                code, result = resolve(
+                    {"providers": [provider]},
+                    "--provider-instance",
+                    "claude",
+                    reviewer="crush",
+                    pin=model,
+                )
+                self.assertEqual((code, result.get("options")), (0, expected))
+
+    def test_copilot_and_unleveled_agy_pin_set_offered_effort(self) -> None:
+        for driver, reviewer, option in (
+            ("acpRegistry", "copilot", "reasoning_effort"),
+            ("antigravity", "agy", "thought_level"),
+        ):
+            with self.subTest(driver=driver):
+                provider = codex(
+                    [],
+                    driverKind=driver,
+                    providerInstanceId="acpRegistry_github_copilot"
+                    if reviewer == "copilot"
+                    else driver,
+                )
+                provider["models"] = [
+                    {
+                        "id": "model",
+                        "options": [{"id": option, "values": ["low", "Medium"]}],
+                    }
+                ]
+                code, result = resolve(
+                    {"providers": [provider]}, reviewer=reviewer, pin="model"
+                )
+                self.assertEqual((code, result.get("options")), (0, {option: "Medium"}))
+
+    def test_fast_only_codex_model_is_skipped(self) -> None:
+        provider = codex([])
+        provider["models"] = [
+            {"id": PIN, "options": [{"id": "serviceTier", "values": ["priority"]}]}
+        ]
+        code, result = resolve({"providers": [provider]})
+        self.assertEqual((code, result["status"]), (3, "provider_unavailable"))
+        self.assertIn("no normal value for serviceTier", result["detail"])
+
+    def test_model_without_the_target_effort_or_lower_is_skipped(self) -> None:
+        provider = codex([])
+        provider["models"] = [
+            {"id": PIN, "options": [{"id": "reasoningEffort", "values": ["high"]}]}
+        ]
+        code, result = resolve({"providers": [provider]})
+        self.assertEqual(
+            (code, result["status"], result["model"]),
+            (3, "provider_unavailable", None),
+        )
+        self.assertIn("no reasoningEffort at or below medium", result["detail"])
 
     def test_served_pin_on_second_runnable_instance_beats_approved_replacement(
         self,
