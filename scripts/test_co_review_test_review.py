@@ -106,10 +106,31 @@ class CommandTests(unittest.TestCase):
         (self.work / "result").symlink_to(other)
         self.assertEqual(self.quietly(review.check, self.plan(), "check"), 1)
         self.assertIsNone(review.read_out(self.work, "check"))
+        # The folder itself can be the link.
+        (self.work / "out").rename(self.work / "judge/out")
+        (self.work / "out").symlink_to(self.work / "judge/out")
+        saved = self.work / "judge/out/start.json"
+        saved.write_text('{"needed": false}')
+        self.assertIsNone(review.read_out(self.work, "start"))
+        with self.assertRaises(OSError):
+            review.unlink_plain(self.work / "out/start.json")
+        self.assertTrue(saved.exists())
         (self.work / "plan.json").symlink_to(other)
         review.save_plan(self.work, self.plan())
         self.assertEqual(other.read_text(), "private")
         self.assertFalse((self.work / "plan.json").is_symlink())
+
+    def test_what_the_helper_never_writes_counts_as_nothing(self):
+        for verb, text in (
+            ("start", "{}"),
+            ("start", '{"needed": true, "warnings": "x"}'),
+            ("check", '{"result": "x"}'),
+            ("check", '{"code": 0}'),
+            ("check", "[]"),
+        ):
+            with self.subTest(text):
+                (self.work / "out" / f"{verb}.json").write_text(text)
+                self.assertIsNone(review.read_out(self.work, verb))
 
     def test_a_draft_is_not_taken_for_the_result(self):
         (self.work / "result").write_text("x")
@@ -122,9 +143,20 @@ class CommandTests(unittest.TestCase):
                 plan = self.plan(judge="exit 2", setup=f'[ "${{PWD##*/}}" != {copy} ]')
                 self.assertEqual(self.quietly(review.start, plan), code)
                 self.assertIn(f"in the {copy} copy", str(self.saved("start")[key]))
+                self.assertIsNotNone(review.read_out(self.work, "start"))
 
 
 class CheckTests(unittest.TestCase):
+    def test_an_artifact_that_is_too_large_is_never_downloaded(self):
+        size = review.MAX_ARTIFACT + 1
+        row = {"id": 1, "name": "a", "expired": False, "size_in_bytes": size}
+        with mock.patch.object(review, "listed", return_value=[row]):
+            with mock.patch.object(review, "gh") as gh:
+                with self.assertRaisesRegex(review.NotDone, "too large"):
+                    checks = {"c": {"run": 5, "conclusion": "success"}}
+                    review.save_artifacts("o/r", ["a"], checks, Path("unused"))
+        gh.assert_not_called()
+
     def test_the_newest_run_of_a_check_counts(self):
         old = {"id": 1, "name": "a", "status": "completed", "conclusion": "success"}
         new = {"id": 2, "name": "a", "status": "queued", "conclusion": None}

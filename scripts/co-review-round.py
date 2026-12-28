@@ -4986,8 +4986,7 @@ def review_tests(
             )
         read_result(work)
         # An earlier answer was for the result before this one.
-        with contextlib.suppress(FileNotFoundError):
-            (work / "out" / "check.json").unlink()
+        test_review_script.unlink_plain(work / "out" / "check.json")
         save_tests(run_id, kept, stage="check")
         check_step(run_id, work, kept["plan"])
     judge_tests(run_id, state, pr, kept, commit, work)

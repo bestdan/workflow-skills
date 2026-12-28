@@ -2244,7 +2244,7 @@ class TestReviewCase(CloseCase):
         old = {"id": 1, "name": "lost-checks", "status": "completed"}
         new = {"id": 2, "name": "lost-checks", "status": status, "details_url": url}
         rows = [{**new, "conclusion": conclusion}, {**old, "conclusion": "success"}]
-        saved = {"id": 3, "expired": False, "name": "lost"}
+        saved = {"id": 3, "expired": False, "name": "lost", "size_in_bytes": 9}
         self.world(checks=rows, artifacts=[saved], busy=status != "completed")
 
     def end(self, *files, **decided):
@@ -2312,8 +2312,13 @@ class TestReviewTests(TestReviewCase):
         # What the repository's commands leave in the folder does not steer the driver.
         plan = json.loads((self.work / "plan.json").read_text())
         (self.work / "plan.json").write_text(json.dumps({**plan, "commit": "f" * 40}))
+        warned = {"needed": True, "warnings": ["`setup` failed in the old copy"]}
+        (self.work / "out/start.json").write_text(json.dumps(warned))
         reply = self.phase_answer("again")
         prompt = (self.work / "prompt.md").read_text()
+        problems = self.work / "files/setup-problems.txt"
+        self.assertIn("in the old copy", problems.read_text())
+        self.assertIn(str(problems), prompt)
         self.assertIn(str(self.work / "prompt.md"), reply["next"])
         self.assertIn(self.fix, prompt)
         self.assertNotIn("Apply co-review fixes", prompt)

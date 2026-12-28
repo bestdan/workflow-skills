@@ -48,7 +48,16 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 from urllib.parse import quote
 
 RULES = ".github/test-review.md"
@@ -268,6 +277,8 @@ def save_artifacts(
             ended = ", ".join(f"{n}: {c['conclusion']}" for n, c in checks.items())
             raise NotDone(f"the checks saved no artifact `{name}` ({ended})")
         newest = max(rows, key=lambda row: int(row["id"]))
+        if newest["size_in_bytes"] > MAX_ARTIFACT:
+            raise NotDone(f"the artifact `{name}` is too large to read")
         data = gh(f"repos/{repo}/actions/artifacts/{newest['id']}/zip")
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as packed:
@@ -302,13 +313,30 @@ def paths(work: Path) -> Dict[str, Path]:
 # uses it afterwards. So the driver follows no link here, and takes no path from a file.
 
 
+@contextlib.contextmanager
+def plain_folder(path: Path) -> Iterator[int]:
+    """The folder that holds `path`, opened. A link in its place is refused."""
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def read_plain(path: Path) -> bytes:
     """A regular file's bytes. A link is refused."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as handle:
+    with plain_folder(path) as folder:
+        opened = os.open(path.name, flags, dir_fd=folder)
+    with os.fdopen(opened, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError(f"{path} is not a regular file")
         return handle.read()
+
+
+def unlink_plain(path: Path) -> None:
+    with plain_folder(path) as folder, contextlib.suppress(FileNotFoundError):
+        os.unlink(path.name, dir_fd=folder)
 
 
 def replace_plain(path: Path, words: str) -> None:
@@ -350,6 +378,11 @@ def prompt(work: Path, plan: Dict[str, Any], checkout: str) -> str:
     ended = [
         f"`{name}` ended with {c['conclusion']}" for name, c in plan["checks"].items()
     ]
+    problems = at["files"] / "setup-problems.txt"
+    if problems.exists():
+        ended.append(
+            f"`setup` failed, so read `{problems}` for the version that cannot run its tests"
+        )
     return f"""# Review the tests of one commit
 
 You did not write this change, and you were not told why it was made. Judge it only from what is here.
@@ -397,13 +430,34 @@ def digest(result: bytes) -> str:
     return hashlib.sha256(result).hexdigest()
 
 
+def well_formed(verb: str, found: Any) -> bool:
+    """Whether this is something that `start` or `check` writes."""
+    if not isinstance(found, dict):
+        return False
+    if verb != "start":
+        code = found.get("code", "")
+        return isinstance(found.get("result"), str) and (
+            code is None or isinstance(code, int)
+        )
+    warnings = found.get("warnings")
+    return (
+        isinstance(found.get("problem"), str)
+        or found.get("needed") is False
+        or (
+            found.get("needed") is True
+            and isinstance(warnings, list)
+            and all(isinstance(why, str) for why in warnings)
+        )
+    )
+
+
 def read_out(work: Path, verb: str) -> Optional[Dict[str, Any]]:
     """What `start` or `check` saved, or None if it has not finished."""
     try:
         found = json.loads(read_plain(work / "out" / f"{verb}.json"))
     except (OSError, ValueError):
         return None
-    return found if isinstance(found, dict) else None
+    return found if well_formed(verb, found) else None
 
 
 def comment(plan: Dict[str, Any], result: str, passes: bool) -> str:
@@ -502,10 +556,7 @@ def judge(work: Path, plan: Dict[str, Any], verb: str) -> Ran:
 
 
 def write_out(work: Path, verb: str, **found: Any) -> None:
-    where = work / "out" / f"{verb}.json"
-    part = where.with_suffix(".part")
-    part.write_text(json.dumps(found))
-    os.replace(part, where)
+    replace_plain(work / "out" / f"{verb}.json", json.dumps(found))
 
 
 def start(work: Path, plan: Dict[str, Any]) -> int:
