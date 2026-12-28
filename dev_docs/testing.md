@@ -31,8 +31,10 @@ sources — it is the Bats **runner and helper libraries** (`bats-core`,
 
 ## What runs where
 
-Draft PRs defer CI until marked ready. New pushes supersede earlier runs on
-the same PR. Wait for CI on the latest revision before merging.
+Draft PRs defer CI until marked ready: a draft's checks show as skipped, which
+means they have not run, not that they passed. New pushes supersede earlier runs
+on the same PR. Wait for CI on the latest revision before merging. GitHub does
+not enforce that wait, because `co-review` is the only required check on `main`.
 
 **CI runs two jobs on two hosts** (`.github/workflows/ci.yml`):
 

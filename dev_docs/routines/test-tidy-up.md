@@ -64,7 +64,7 @@ Rules for edits:
 - When merging tests into one test with several assertions, order the assertions so each can still fail on its own: the looser check (for example, that the output parses) before the stricter one (the exact string). Otherwise the stricter check passing makes the looser one unable to fail, and it failing stops the looser one from running.
 - In a table test, name each row for what it expects as well as its input, so a row that expects no output says so.
 - Run `just fmt`, then re-run the slice twice, as in section 3. Both runs must pass with the same skips as the baseline. Record the new test count, wall time and line counts.
-- Run `just check`. If fixing a failure here, or in CI (section 7), edits the slice, re-record its line counts. `just check` runs the whole gate, the shell lint and every suite. If it fails, fix the issues in the files you changed. CI runs the same gate on the PR, plus the macOS job, which is the only place the Bash 3.2 floor and the seatbelt layer are exercised (section 7).
+- Run `just check`. If fixing a failure here edits the slice, re-record its line counts. `just check` runs the whole gate, the shell lint and every suite. If it fails, fix the issues in the files you changed. CI runs the same gate once the owner marks the PR ready, plus the macOS job, which is the only place the Bash 3.2 floor and the seatbelt layer are exercised (section 7).
 
 If the re-runs or `just check` still fail after one attempt to fix the files you changed, abandon the change: commit and push nothing, then finish (section 10) naming the check that failed.
 
@@ -82,23 +82,19 @@ Keep the diff reviewable: aim for under ~300 changed lines. If you find more, do
   - Why: one or two sentences, bottom line first, on what got cheaper or clearer.
   - A before/after table: tests, wall time, lines, per file.
   - Each change with the rule it applies (e.g. review rules rule 3, or the [`testing.md`](../testing.md) section it follows). For each deleted test: its name, the bug it would catch, the covering test that still catches it, and the failure each of the two tests reported under that bug. `AGENTS.md` allows removing a redundant test only when its PR names the test that still covers the behaviour, and this is that record.
-  - The tests that skipped on lindev, so a reviewer knows what only CI's macOS job exercised.
+  - The tests that skipped on lindev, so a reviewer knows what only CI's macOS job will exercise, and that CI has not run yet.
   - D findings: tests that may guard no realistic bug, for a human to decide.
   - The `just check` result.
   - A line that this PR was opened by an unattended nightly Claude job, driven by `dev_docs/routines/test-tidy-up.md`.
 - Do not mark the PR ready, do not merge, do not enable auto-merge. `test/**` and `scripts/**` sit in the `auto` merge tier (`.github/merge-policy.yml`), so the owner's ready is the only hand-off this PR gets.
 
-## 7. Check CI
+## 7. CI is deferred
 
-CI runs on draft PRs here, and its macOS job checks what lindev cannot.
-
-- Poll every 60 seconds, at most 20 times: `gh pr checks <n> -R bestdan/workflow-skills --json name,bucket,link`. Watch `Deterministic gate` and `Host-sensitive suites (macOS)`; the macOS job may report `skipping` when no shell file changed, which counts as done. A check not listed yet counts as pending. Don't use `--watch`, which waits for every check, `co-review` included.
-- If either fails, read the job log (`gh run view --job <job id> --log-failed -R bestdan/workflow-skills`, with the job id taken from `link`), fix only the reported issues in the files you changed, run `just fmt`, re-run the slice, and push once. If the fix changed the slice's line counts or test count, update the before/after table in the PR body: write the new body to a file and run `gh pr edit <n> --body-file <file>`. Do not wait for the second CI run.
-- If they still have not finished after 20 minutes, say so in the report and move on.
+CI skips draft PRs and runs when the owner marks this one ready ([`testing.md`](../testing.md#what-runs-where)). Don't wait for it, and don't read its `skipping` checks as a pass: nothing has run. In the report, list CI as not run, and name the macOS job, which checks what lindev cannot.
 
 ## 8. Co-review
 
-`co-review` is a required status check on `main` ([`releasing.md`](../releasing.md)), so run `/workflow-skills:co-review --non-interactive <PR url>` once section 7 is done: CI passed, you pushed its one fix, or the 20 polls ran out. It applies the fixes it is confident in and records its result on the head. Report its outcome. Do not run a second round.
+`co-review` is a required status check on `main` ([`releasing.md`](../releasing.md)), so run `/workflow-skills:co-review --non-interactive <PR url>` once the draft PR is open. It applies the fixes it is confident in and records its result on the head. Report its outcome. Do not run a second round.
 
 ## 9. Failures go to a GitHub issue
 
@@ -111,6 +107,6 @@ A failing baseline, or a setup that will not run (`ensure-bats.sh` fails, the ha
 
 A run that made no commit, failure stops included, removes the worktree it entered. First undo its edits: `git restore --staged --worktree -- <files>` for each tracked file it changed, `git rm -f -- <file>` for each file it created and staged, and `rm` for each it created and never staged, until `git status --porcelain` lists nothing but sandbox placeholders (section 5). Then call `ExitWorktree` with `action: "remove"` and `discard_changes: true`. The flag is required for every worktree the create hook made, clean or not, and discards nothing by itself: the plugin's remove hook still refuses a tree with uncommitted edits, forces past the populated `test/vendor/` submodules only when the tree is clean, and deletes the branch because its tip is already on `origin/main`. If the removal is refused, leave the worktree and say so in the report. A run that stopped before `EnterWorktree` created nothing, so it removes nothing. A run that opened a PR leaves its worktree; the runner's sweep removes it once it has sat clean for a day.
 
-End with a short report: slice chosen and why, baseline vs after numbers, each change with its rule, the `just check`, CI and co-review results, the PR URL or no-change reason, any issue filed or cited, and anything that went wrong. If the wrapper that started this run asks for a final result line, print it last.
+End with a short report: slice chosen and why, baseline vs after numbers, each change with its rule, the `just check` and co-review results, that CI has not run (section 7), the PR URL or no-change reason, any issue filed or cited, and anything that went wrong. If the wrapper that started this run asks for a final result line, print it last.
 
 Then end the session. Do not subscribe to the PR, watch for review comments, or wait for further CI or review events: a human picks the PR up from here.
