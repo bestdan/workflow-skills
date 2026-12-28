@@ -263,8 +263,8 @@ paths are absolute, and left with `ExitWorktree` (`keep`) when the task ends: [`
    says whether this task must be routed (above 2 points, it must) and which
    `Coder:` line the PR body carries. In place, write the code yourself on the task branch, then go to item 3. To route, pass the
    task's **content** (the card body or issue description, not the bare slug/id)
-   to `select-coder --non-interactive` via the `Skill` tool. If
-   the same `--run-state` says `run_profile: less-claude`, invoke
+   to `select-coder --non-interactive` via the `Skill` tool, and dispatch at its
+   effort and speed. If the same `--run-state` says `run_profile: less-claude`, invoke
    `select-coder --cao-fleet --non-interactive`, then map its `codex:*` result
    to the recorded `cao-codex` or its `agy:*` result to `cao-agy`; set
    `orchestrate-coders`' `default_coder` to that named entry for this dispatch.

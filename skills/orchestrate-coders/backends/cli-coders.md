@@ -77,8 +77,13 @@ CLI versions document `--full-auto` as deprecated in favor of
 `--sandbox workspace-write` plus the configured approval policy:
 
 ```sh
-[ -s "<dir>/.packet-spec.md" ] && codex exec --cd "<dir>" --sandbox workspace-write - < "<dir>/.packet-spec.md"
+[ -s "<dir>/.packet-spec.md" ] && codex exec --cd "<dir>" --sandbox workspace-write --model "<model>" -c model_reasoning_effort="<effort>" -c service_tier="default" - < "<dir>/.packet-spec.md"
 ```
+
+Pass the model, effort and speed every time
+([Effort and speed](../../select-coder/SKILL.md#effort-and-speed)). Without them
+codex uses `~/.codex/config.toml`, which holds the user's own interactive
+settings. `default` is normal speed; `priority` is fast, only when the user asked.
 
 Workspace-write autonomy is safe **only because** the cwd is a throwaway
 worktree. Add `--json` if you need structured events; the final message lands

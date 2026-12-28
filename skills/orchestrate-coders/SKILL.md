@@ -39,6 +39,11 @@ through in whatever form the backend understands (an Anthropic model ID for
 on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
 into the task description.
 
+**A spec does not name an effort or a speed, but every dispatch sets both.** Take
+them from the `select-coder` pick, or, for a spec that came from a flag or the
+config, from its [bare-spec rule](../select-coder/SKILL.md#effort-and-speed).
+Never let a coder inherit this session's settings.
+
 ## Invocation
 
 ```
@@ -229,7 +234,7 @@ not content failures.
    the integrated result. Clean up worktrees. Do not commit to `main` and do
    not open a PR unless asked (then ask draft vs ready).
 
-7. **Report.** Per packet: coder used (backend + model), one-line outcome,
+7. **Report.** Per packet: coder used (backend, model, effort, speed), one-line outcome,
    verification result. Then the integrated state: branch name, overall check
    result, and any `failed` packets with the failure output verbatim.
 

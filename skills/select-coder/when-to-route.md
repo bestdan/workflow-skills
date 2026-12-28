@@ -4,7 +4,8 @@ Read this before writing any code for a claimed task. `/deliver-task` step 3 and
 every executing path of `/do-tasks` follow it.
 
 **Above 2 points, route the task.** Run `select-coder --non-interactive` on the
-task's content, then dispatch its top pick by the `orchestrate-coders` rules.
+task's content, then dispatch its top pick, at the effort and speed it names, by
+the `orchestrate-coders` rules.
 Points come from the tracker's estimate (`est:` label, Linear estimate, `size`).
 A task with no estimate counts as above 2. "It is only mechanical" and "it needs
 judgment" are not exceptions: the first is what a cheap coder is for, and the
@@ -26,7 +27,7 @@ A coder that fails is not `unreachable`. Follow the retry rule in
 
 Put one line in the PR body, saying who wrote the diff:
 
-- `Coder: codex:gpt-6.3-astra (t3)`: a routed coder, and how it was dispatched
+- `Coder: codex:gpt-6.2-sol (t3)`: a routed coder, and how it was dispatched
   (`t3`, `cli` or `agent`; a custom `command:` coder is `cli`)
 - `Coder: in place (small)`: one of the three reasons above
 

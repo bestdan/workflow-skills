@@ -159,8 +159,8 @@ so nothing prompts when no human can answer:
   (step 6) so the run loop's pre-dispatch deadline guard reads a concrete
   number.
 - **Coder config** — run `select-coder` once to resolve each task's
-  `<backend>:<model>` from the capability matrix, so `orchestrate-coders`
-  dispatches without prompting for a missing default.
+  `<backend>:<model>`, effort and speed from the capability matrix, so
+  `orchestrate-coders` dispatches without prompting for a missing default.
 - **Less-claude profile** — only for `--profile less-claude`, resolve every
   task through `select-coder --cao-fleet`, which admits only `codex` / `agy`,
   and record its matching named CAO dispatch mapping (`codex` → `cao-codex`,

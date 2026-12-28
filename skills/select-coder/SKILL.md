@@ -1,15 +1,16 @@
 ---
 name: select-coder
-description: Use when choosing which coder agent and model should execute a coding task — e.g. "which model should implement this", "pick the best coder for these packets", "what's the cheapest model that can handle X", or /select-coder. Scores the task against a capability matrix (correctness, speed, cost, context, creativity, autonomy, verification behavior, secret exposure, containment) and the locally available agents/models, then recommends ranked `<backend>:<model>` specs. Works standalone or as a subagent; orchestrate-coders uses it for per-packet assignment overrides.
+description: Use when choosing which coder agent, model, effort and speed should execute a coding task — e.g. "which model should implement this", "pick the best coder for these packets", "what's the cheapest model that can handle X", or /select-coder. Scores the task against a capability matrix (correctness, speed, cost, context, creativity, autonomy, verification behavior, secret exposure, containment) and the locally available agents/models, then recommends ranked picks, each a `<backend>:<model>` spec with its effort and speed. Works standalone or as a subagent; orchestrate-coders uses it for per-packet assignment overrides.
 ---
 
 # select-coder — pick the right agent and model for the task
 
 Given a task (or a set of orchestrate-coders packets), recommend which coder
-backend and model should execute it. The output is one or more ranked coder
-specs in orchestrate-coders syntax — `opus:claude-sonnet-5-6`,
-`codex:gpt-6.2-sol`, `agy:Gemini 4 Hydrogen (High)` — with a one-line
-rationale each, directly usable as `--coder` arguments.
+backend and model should execute it, at which effort and speed. The output is
+one or more ranked picks. Each has a coder spec in orchestrate-coders syntax
+(`opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`, `agy:Gemini 4 Hydrogen (High)`),
+directly usable as a `--coder` argument, plus an effort, a speed and a one-line
+rationale.
 
 Two inputs drive the choice:
 
@@ -69,7 +70,11 @@ installed; `agy models` touches the network — a cheap auth probe, no quota):
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/coder-availability.py" [--non-interactive] [--refresh]
 ```
 
-If `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/coder-availability.py`.
+**Outside Claude Code** (Codex, for one), `$CLAUDE_PLUGIN_ROOT` is unset. Resolve
+this file's real path, because the skill folder may be a symlink: the plugin root
+is two folders above `select-coder/`. Links to sibling skills resolve from there
+too. Where a step names the `Skill` tool and you have none, read that skill's
+`SKILL.md` and follow it.
 It probes when the block is absent, unreadable (including the legacy
 `codex: available` scalar shape), or `probed_at` is older than 30 days (age is
 ignored under `--non-interactive`), and always under `--refresh`; otherwise it
@@ -93,7 +98,10 @@ sync). One field neither script can know, so after a `probed` result fill it
 in yourself:
 
 - `opus.models` — the probe writes `[]`; populate from the session's
-  `availableModels` (opus itself is always available).
+  `availableModels` (opus itself is always available). A Codex session has no
+  `Agent` tool, so there `opus` runs only as a T3 child: take the models from the
+  Claude provider in `orchestrator_capabilities`, and treat `opus` as unavailable
+  when T3 is absent too.
 
 The script keeps the file's other keys (orchestrate-coders' `default_coder:` /
 `coders:`, which it treats as absent while the file holds only
@@ -141,7 +149,8 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
    `matrix.md` (its label rows are keyed by the same labels assess-task emits;
    the `cross-vendor` row is a select-coder-only modifier, not an assess-task
    label), filtered to what's available. Produce a ranked list (best first),
-   max 3 per task. On `confidence: low`, also consider the `runner_up` row.
+   max 3 per task. Carry each candidate's effort and speed from the row
+   ([below](#effort-and-speed)). On `confidence: low`, also consider the `runner_up` row.
    **When `--cao-fleet` is set**, restrict this candidate list to `codex` and
    `agy` (the CAO-dispatchable backends) _before_ scoring, so `opus`
    can never rank — a non-CAO winner would have no named `cao-*` coder and
@@ -194,14 +203,59 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
    - opus flagged its own workarounds in pilot runs → prefer when
      verification honesty matters, without skipping the check run.
 
-5. **Report**: per candidate — the coder spec, one-line why, and the cost
-   tier (`$`, `$$`, `$$$` per matrix). If the top pick is unavailable but
+5. **Report**: per candidate — the coder spec, effort, speed, one-line why, and
+   the cost tier (`$`, `$$`, `$$$` per matrix). Inside T3 Code, add the
+   `modelSelection` form below. If the top pick is unavailable but
    would clearly win, say so and name what it would take (e.g. "a paid Google
    AI Pro plan would unlock Gemini 4 Neon").
    When recommending a CLI backend, include a short operational note only when
    it affects dispatch: "runs as a T3 child thread" or "runs via Bash CLI, not Agent tool"; "needs unsandboxed
    Bash for network"; or "auth probe failed, unavailable." Keep the primary
    output as the ranked coder specs.
+
+## Effort and speed
+
+Every pick names both, and whoever dispatches it passes both **explicitly**. T3
+copies the launcher's settings into a child for anything left out, so a fast,
+high-effort orchestrator otherwise hands its settings to every coder.
+
+- **Effort** comes from the candidate's cell in the routing table.
+- **Speed** is `normal`, unless the user asked for fast mode on this task.
+- **A bare spec** (a `--coder` flag, a `default_coder`, a `cross-vendor` pick)
+  takes the effort that spec has under the task's label, else what `matrix.md`
+  says about that model (the 5.5 fallbacks need `xhigh`), else `medium`.
+  An `agy` spec's effort is the level in its name.
+- An effort or speed the user names wins. If the model does not offer it, use the
+  nearest lower one and say so.
+
+**For a T3 launcher**, give the pick as a `modelSelection`:
+
+```json
+{
+  "instanceId": "codex",
+  "model": "gpt-6.2-sol",
+  "options": { "reasoningEffort": "medium", "serviceTier": "default" }
+}
+```
+
+`t3_thread_launch` takes it as is. `delegate_task` and `create_threads` take the
+same values as `target`, with `instanceId` renamed to `providerInstanceId`.
+
+| Backend | T3 driver     | Effort option     | Speed option: normal / fast               |
+| ------- | ------------- | ----------------- | ----------------------------------------- |
+| `codex` | `codex`       | `reasoningEffort` | `serviceTier`: `"default"` / `"priority"` |
+| `opus`  | `claudeAgent` | `effort`          | `fastMode`: `false` / `true`              |
+| `agy`   | `antigravity` | `thought_level`   | none: it has no fast mode                 |
+
+Take `instanceId`, the model ID and the option names from
+`orchestrator_capabilities`, which wins over this table. Set only options it lists
+for that model: Opus 5.6, for one, lists no `fastMode`. For Claude, also set
+`ultracode` to `false` where it is listed, so that is not inherited either.
+An `agy` name splits in two: `agy:Gemini 4 Neon (High)` is `gemini-4-neon` with
+`"thought_level": "high"`.
+
+**`--cao-fleet` picks cannot carry either.** `cao-coder.sh` passes only a model, so
+effort and speed come from the machine's own CLI config. Say so in the report.
 
 ## Invocation
 
