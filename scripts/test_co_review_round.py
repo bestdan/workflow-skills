@@ -275,8 +275,10 @@ class RoundCase(unittest.TestCase):
         ]
         return rows + ([("event_msg", done)] if end else [])
 
-    def native(self, name, *turns, day="2026/12/27", file="1", **meta):
-        """Save a sub-agent's session file, and return its ID."""
+    def native(self, name, *turns, day=None, file="1", **meta):
+        """Save a sub-agent's session file, dated today by default. Return its ID."""
+        # The driver skips a file from before the round, and a run starts today.
+        day = day or time.strftime("%Y/%m/%d", time.gmtime())
         lead = self.env.get("CODEX_SESSION_ID", self.LEAD)
         path = self.home / f".codex/sessions/{day}/rollout-{name}-{file}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3691,6 +3693,14 @@ class ChildReplyTests(RoundCase):
         self.codex_child("MARKER\nFound it.")
         self.codex_child("MARKER\nFound it.", file="2")
         self.assertIn("2 files", self.save("again", "agy", child=child))
+
+    def test_a_codex_file_from_before_the_run_is_not_its_child(self):
+        self.codex()
+        # Files are dated by local time, so the day before the run's still counts.
+        child = self.codex_child("MARKER\nFound it.", day="2000/12/30")
+        self.assertIn("0 files", self.save("again", "agy", child=child))
+        self.codex_child("MARKER\nFound it.", day="2000/12/31")
+        self.save("ok", "agy", child=child)
 
     def test_only_a_codex_childs_latest_turn_counts(self):
         self.codex()
