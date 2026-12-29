@@ -362,6 +362,36 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$repo" "cd $wt && bat --paging=never file.txt && less -R file.txt"
 }
 
+@test "printing lines with sed after a cd into a foreign worktree is a read" {
+  bash_case allow "$repo" "cd $wt && sed -n 1,80p file.txt"
+  bash_case allow "$repo" "cd $wt; sed -n '10,\$p' file.txt; sed -n '5p' file.txt"
+  bash_case allow "$repo" "cd $wt && cat -n file.txt | sed -n '20,+5p'"
+  # Any other option or program can write, run a command or edit in place.
+  bash_case deny "$repo" "cd $wt && sed -n 1,5p file.txt -i"
+  bash_case deny "$repo" "cd $wt && sed -ni 1,5p file.txt"
+  bash_case deny "$repo" "cd $wt && sed -n 1,5p -e 'w out' file.txt"
+  bash_case deny "$repo" "cd $wt && sed -n -f prog.sed file.txt"
+  bash_case deny "$repo" "cd $wt && sed -n '1,5w out' file.txt"
+  bash_case deny "$repo" "cd $wt && sed 's/a/b/w out' file.txt"
+  bash_case deny "$repo" "cd $wt && sed '1e touch x' file.txt"
+  # The split cuts these programs at the `;`.
+  bash_case deny "$repo" "cd $wt && sed -n '1p;w out' file.txt"
+  bash_case deny "$repo" "cd $wt && sed -n '1p;s/a/cat /w out' file.txt"
+  bash_case deny "$repo" "cd $wt && sed -n 1,5p file.txt > out.txt"
+}
+
+@test "a loop after a cd into a foreign worktree is graded by what it runs" {
+  bash_case allow "$repo" "cd $wt && for f in a b; do echo \$f; cat \$f; done"
+  bash_case allow "$repo" "cd $wt && for f in \$(find . -name '*.txt'); do sed -n 1,9p \$f; done | head"
+  bash_case allow "$repo" "cd $wt && git ls-files | while read -r f; do if [ -f \$f ]; then wc -l \$f; fi; done"
+  bash_case deny "$repo" "cd $wt && for f in *; do rm \$f; done"
+  bash_case deny "$repo" "cd $wt && for f in *; do \$cmd \$f; done"
+  bash_case deny "$repo" "cd $wt && for f in \$(find . -delete); do echo \$f; done"
+  bash_case deny "$repo" "cd $wt && while make; do echo again; done"
+  bash_case deny "$repo" "cd $wt && for f in *; do echo \$f; done > out.txt"
+  bash_case deny "$repo" "cd $wt && for f in *; do echo \$f; done | sh"
+}
+
 # The main checkout's ignored, untracked files are local state every worktree
 # shares (co-review's config, a .env), and writing one moves nothing tracked.
 @test "a write to an ignored, untracked path in the main checkout is allowed" {

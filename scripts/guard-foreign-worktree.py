@@ -299,7 +299,8 @@ _READS = {
 }
 # `sed` and `awk` are deliberately absent: their programs write files and run
 # commands with no flag at all (sed's `w` and `e`, awk's `print >` and
-# `system()`, or a program read from a file with `awk -f`).
+# `system()`, or a program read from a file with `awk -f`). One `sed` form is
+# allowed, printing by line number; see `_sed_prints_lines`.
 #
 # Flags that turn one of the reads above into a writer or a runner of other
 # commands. A two-character flag also counts anywhere in a short-option
@@ -330,6 +331,16 @@ _READ_TURNS_WRITE = {
 # flags are refused the same way (`cd <foreign> && xxd -l 16 f`); `-l16` passes.
 # Every token after `--` is an operand.
 _READ_OUTPUT_OPERAND = {"uniq", "xxd"}
+
+# Shell words that open or close a loop or an `if`, and `read`. They write
+# nothing themselves, and the commands in the loop, in its condition or in a
+# `$(…)` word list are segments of their own, each graded by `_reads_only`.
+_LOOP_WORDS = {"for", "done", "fi", "read"}
+
+# The one `sed` call known only to read: options that cannot edit in place or
+# load a script, then a program that is a line number or a range and `p`.
+_SED_BARE = {"-n", "-E", "-r", "-nE", "-nr", "-En", "-rn", "--quiet", "--silent"}
+_SED_LINES = re.compile(r"[0-9]+(,([0-9]+|\$|\+[0-9]+))?p|\$p")
 
 # Shells. Running one on a script file is a program run like any other; fed a
 # heredoc or `-c`, it runs commands this guard has to read as commands.
@@ -495,11 +506,32 @@ def _strip_heredoc_bodies(cmd: str) -> str:
     return "\n".join(out)
 
 
-def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
+def _sed_prints_lines(args: list[str]) -> bool:
+    """Whether a `sed` call only prints lines by number (`sed -n '10,20p' f`).
+
+    An allowlist: any other option, wherever it stands, and any other program
+    is refused, since `w`, `e` and `s///w` write or run commands from inside
+    one. The caller has checked that the segment's quotes are whole, so a
+    program cut at a `;` (`'1p;w out'`) never gets here as its first half.
+    """
+    operands = [a for a in args if not a.startswith("-")]
+    options = {a for a in args if a.startswith("-")}
+    return (
+        options <= _SED_BARE
+        and bool(operands)
+        and bool(_SED_LINES.fullmatch(operands[0]))
+    )
+
+
+def _reads_only(
+    head: str | None, tokens: list[str], head_at: int, *, whole: bool
+) -> bool:
     """Whether a segment run in a foreign directory is known not to write there.
 
     True for an empty segment, a git call (whose writes `_git_writes` grades
-    precisely), and a command in `_READS` without a flag that makes it write.
+    precisely), a loop word (`_LOOP_WORDS`), a `sed` that prints lines by
+    number, and a command in `_READS` without a flag that makes it write.
+    ``whole`` is false when the split cut a quoted string in this segment.
     Anything else run after a `cd` into a foreign worktree is graded as
     reaching in, as every `cd` into one was before. That includes a script,
     run by path or through an interpreter or shell: it runs with the foreign
@@ -508,8 +540,10 @@ def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
     `cd` into a foreign tree never reaches this function: its working
     directory is this tree, and it is a read (see `_INTERPRETERS`).
     """
-    if head is None or head == "git":
+    if head is None or head == "git" or head in _LOOP_WORDS:
         return True
+    if head == "sed":
+        return whole and _sed_prints_lines(tokens[head_at + 1 :])
     if head in _READS:
         args = tokens[head_at + 1 :]
         if head in _READ_OUTPUT_OPERAND:
@@ -1025,7 +1059,9 @@ def _write_targets(cmd: str, cwd: str):
                 resolved = expand(token, cur)
                 if resolved:
                     yield _real(resolved), DELETE if token in deleted else DEFINITE
-            if cur is not cwd and not _reads_only(head, tokens, head_at):
+            # `tokenize` drops its `shlex` form when a quote is unbalanced.
+            whole = len(forms) > 1
+            if cur is not cwd and not _reads_only(head, tokens, head_at, whole=whole):
                 yield cur, REACH
         if moved_to:
             cur = moved_to
