@@ -57,6 +57,9 @@ that shape before git runs, and the pin is a protection against accidents, not a
 - **The rest of the same Bash call.** The check runs once the whole call returns, so a command chained after an unseen
   checkout runs on the wrong branch first. The `post-checkout` hook closes that window where it is installed, which is why
   the two overlap on purpose. The check needs only the plugin.
+- **A pinned repo the session is not in.** The check looks only at the repo holding the payload's `cwd`. A call from
+  elsewhere that reaches a pinned checkout in a shape the guard lets through, such as
+  `bash -c "cd <repo> && ./switch.sh"`, is not caught.
 - **Anything that is not a foreground Bash call from Claude:** MCP tools, background processes, other sessions, a human
   terminal.
 

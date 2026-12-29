@@ -16,13 +16,13 @@ by design, which also caps how precisely the text can be read.
 
 ## Decision
 
-The guard judges plain `git checkout`/`git switch` calls, with an optional leading `cd` and `env` assignment, and lets
-everything else through by design. The `SCOPE` paragraph of the guard's docstring is the one list of what is in and out.
-A review finding on the guard is a defect only when it is a false positive or a missed refusal on an in-scope shape, or a
-crash, since a crashing hook lets the command through.
+The guard judges plain `git checkout`/`git switch` and `gh pr checkout` calls, with an optional leading `cd` and `env`
+assignment, and lets everything else through by design. The `SCOPE` paragraph of the guard's docstring is the one list of
+what is in and out. A review finding on the guard is a defect only when it is a false positive or a missed refusal on an
+in-scope shape, or a crash, since a crashing hook lets the command through.
 
-`gh pr checkout` joined the scope in [PR #1029](https://github.com/bestdan/workflow-skills/pull/1029). It is a plain shape
-that agents use.
+`gh pr checkout` was added in [PR #1029](https://github.com/bestdan/workflow-skills/pull/1029), because it is a plain
+shape that agents use.
 
 ## Consequences
 
@@ -30,7 +30,8 @@ that agents use.
 - Good, because false positives count as defects. The pin pushes people toward
   `cd <worktree> && git checkout -b x`, so refusing that would break the workflow it exists to protect.
 - Bad, because an out-of-scope checkout, such as one inside a script, really happens. Only the `post-checkout` hook
-  undoes it, and only where that hook is installed.
+  undoes it, only where that hook is installed, and never when it leaves `HEAD` detached (see
+  [the detached `HEAD` record](2026-10-04-pinned-checkout-detach-is-refused-not-restored.md)).
 
 ## Revisit when
 
