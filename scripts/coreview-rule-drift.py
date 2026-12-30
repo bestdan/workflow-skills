@@ -99,6 +99,10 @@ RULE_LINE_RE = re.compile(r'^\s*("Bash\(.*\)")\s*,?\s*$')
 # shipped templates.
 FENCE_RE = re.compile(r"^\s*```(\w*)")
 
+# A reviewer's rules that live outside its own file, relative to skills/co-review/.
+# reviewers/codex.md keeps one review rule, because readers outside this repo expect one.
+EXTRA_RULES_FILES = {"codex": Path("references") / "codex-model.md"}
+
 # The shared rules cover every reviewer and live in one json fence in this file,
 # relative to the plugin root.
 SHARED_RULES_FILE = Path("skills") / "co-review" / "references" / "permissions.md"
@@ -288,6 +292,9 @@ def analyze(reviewers_dir, allow_rules):
     for reviewer_file in sorted(reviewers_dir.glob("*.md")):
         name = reviewer_file.stem
         templates = parse_templates(reviewer_file)
+        extra = EXTRA_RULES_FILES.get(name)
+        if extra and (reviewers_dir.parent / extra).is_file():
+            templates += parse_templates(reviewers_dir.parent / extra)
         if not templates:
             continue
 

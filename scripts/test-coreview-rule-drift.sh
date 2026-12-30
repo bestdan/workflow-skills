@@ -784,6 +784,26 @@ else
   fail "codex: the shipped neutral-cwd rules did not match (rc=$RC): $OUT"
 fi
 
+# The second model's rule lives in references/codex-model.md, and the check reads it.
+mkdir -p "$CPLUGIN/skills/co-review/references"
+cp "$ROOT/skills/co-review/references/codex-model.md" "$CPLUGIN/skills/co-review/references/"
+CODEX_STRONG="Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-6.3-astra\" --effort high \"$CODEX_PTR\")"
+run_codex "$BASE/codex-new.json"
+if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .missing[0]')" = "$CODEX_STRONG" ]; then
+  pass "codex: settings without the gpt-6.3-astra rule report it MISSING"
+else
+  fail "codex: the missing gpt-6.3-astra rule was not reported (rc=$RC): $OUT"
+fi
+make_settings "$BASE/codex-both.json" "${CODEX_CWD[@]}" "$CODEX_NEW" "$CODEX_STRONG"
+run_codex "$BASE/codex-both.json"
+if [ "$RC" -eq 0 ] && [ "$(count codex dead)" = "0" ]; then
+  pass "codex: both models' rules are matched (ok)"
+else
+  fail "codex: both models' rules did not match (rc=$RC): $OUT"
+fi
+rm "$CPLUGIN/skills/co-review/references/codex-model.md"
+
 make_settings "$BASE/codex-old.json" "${CODEX_CWD[@]}" "$CODEX_OLD"
 run_codex "$BASE/codex-old.json"
 if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "1" ] && [ "$(count codex dead)" = "1" ] \

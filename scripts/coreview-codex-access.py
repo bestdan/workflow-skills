@@ -364,6 +364,11 @@ def check_cli(model: str) -> None:
             model, json.loads(listed.stdout)
         ):
             raise DiffOnly(f"the codex command line does not list {model}")
+        if (
+            model in dispatch().codex_model.EFFORT
+            and b"--effort" not in ask("exec", "--help").stdout
+        ):
+            raise DiffOnly("the codex command line has no --effort flag")
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise DiffOnly(f"the codex command line could not be checked: {exc}") from exc
 

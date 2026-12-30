@@ -125,6 +125,7 @@ CONSUMER_FILES=(
   scripts/diff-anchor-check.py
   scripts/grok-telemetry-gate.py
   scripts/agy_roster.py
+  scripts/coreview_codex_model.py
   scripts/coreview-reviewer-gate.py
   scripts/coreview_classify.py
   scripts/coreview-pr-guard.py

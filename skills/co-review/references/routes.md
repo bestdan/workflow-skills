@@ -44,7 +44,7 @@ A Codex lead runs every mode on the driver, with no T3 needed. What differs:
   pass `--route t3` as any other lead does. `book` is skipped, because Codex has no such
   agent type.
 - **Children:** a child that `launch` or `collect` gives a `task_name` also has
-  `fork_turns`, a `prompt`, and a `model` when one was chosen. The reconciler is one on
+  `fork_turns`, a `prompt`, and a `model` and `reasoning_effort` when they were chosen. The reconciler is one on
   every route. Reviewers on `--route t3` have no `task_name`: launch those through T3, and
   their IDs are the T3 threads'. Pass the rest to `spawn_agent` unchanged, with `prompt`
   as the message: the driver takes the reply only from a child with that name,
@@ -55,7 +55,8 @@ A Codex lead runs every mode on the driver, with no T3 needed. What differs:
   your own review, and wait for that command to exit before `collect`. When the entry has
   `repo_access`, run the printed line and no wrapper: a wrapper gives codex only the diff.
   If your own instructions require the wrapper, use it, and tell the user it cost the repo
-  access. If the printed line is refused, run the entry's `if_refused`.
+  access. When a wrapper runs another model than the entry's `model`, give `collect` the one
+  that ran, as `--actual-model`. If the printed line is refused, run the entry's `if_refused`.
 
 ## Codex with repo access
 

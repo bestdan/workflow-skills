@@ -24,14 +24,14 @@ The main agent writes the review _and_ applies fixes, but does **not** judge whe
 ## Modes
 
 - **GitHub vs local** — by default co-review operates on a PR (fetches the diff and comments from GitHub). With `--local` it reviews your working tree without a PR. Edits and push require live default-branch metadata.
-- **Which reviewers** — the main agent always reviews. Other local agents (codex, agy, copilot, crush, grok, …) join the pool if configured. `--remote` forces them off for one run.
+- **Which reviewers** — the main agent always reviews. Other local agents (codex, agy, copilot, crush, grok, …) join the pool if configured.
 - **Findings** — default auto-fixes high-confidence items on your PR. `--post` posts vetted findings without edits. `--github-actions <PR>` reviews a PR that GitHub Actions opened, by [its own rules](references/pr-guards.md#github-actions). Never edit or push there.
 
 ### Flags
 
 - `--local` — review local changes instead of a PR. The diff is your working tree (committed **and** uncommitted changes) compared against its merge base with `<base>`, **plus** any untracked files. `prepare` saves it all as `raw`. Leave the tree alone until `collect` ends. The round has no PR, bot, stamp or status.
 - `--base <branch>` — base to diff against in `--local` mode, and the base the conflict pre-flight tests the merge against. Defaults to `main`. In the PR modes the base comes from the PR (`baseRefName`), not from this flag.
-- `--remote` — skip local agents for this run: the main agent reviews and folds in GitHub comments as usual, but codex is not probed, asked about, or dispatched, and the config is left untouched. Useful for a quick "just the normal PR review" without spinning up extra agents.
+- `--remote` — skip local agents for this run: the main agent reviews and folds in GitHub comments as usual, but no local agent is probed or dispatched, and the config is left untouched.
 - `--post` — review someone else's PR and post the vetted findings **back to the PR** instead of editing local files. The review and reconciliation are identical to the default flow, but the auto-fix step is replaced: nothing in the working tree is ever changed, and high/medium findings (after you vet them) are submitted as a single GitHub PR review with inline comments. Composes with `--remote` (post a Claude-only review) and with local reviewers (post a reconciled multi-agent review).
 - `--non-interactive` — run unattended: never prompt, bound every reviewer wait, and disable untrusted custom commands. Built for callers with no human in the loop (the auto-pilot `/deliver-task` lifecycle). Every decision that would otherwise prompt takes a documented default or is skipped with a logged note, and the run summary reports which reviewer classes actually ran. See **Non-interactive mode** for the full policy. Composes with all other flags.
 - `--reviewer-set cheap-single` — under `--non-interactive`, run exactly one available cheap built-in local reviewer (`codex` first, then `agy`) plus the normal main-agent/reconciler path. Do not dispatch any other configured local reviewer or remote bot; log the selected reviewer or that none was available.
@@ -177,17 +177,17 @@ label is the only signal of how hard each finding is meant to land.
 
 3. **Gather inputs.** Later steps and the references use the values `prepare` printed: `metadata` is the PR JSON (PR rounds only), `raw` the saved diff, `arguments` the `<args>` file, `config` the `<config>` path, `checkout` the `<checkout>`, and `head_sha`, `base_sha`, `head_branch` and `base_branch` the pinned `headRefOid`, `baseRefOid`, `headRefName` and `baseRefName`. **If a round `prepare` started must stop before its final status, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" abort --run <run_id> --reason "<why>"` as a command of its own**, which also resolves the pending status. After a lost session, `next --run <run_id>`, or `next --pr <n>`, says where it stands. Don't wait for the bot or read the PR's comments now: `collect` does both, beside the reviews.
 
-4. **Launch the local reviewers.** Run this unsandboxed, even with no reviewers.
+4. **Launch the local reviewers.** If `codex` is one, first [profile the change](references/codex-model.md) and add its flags. Run this unsandboxed, even with no reviewers.
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" launch --run <run_id> --route <cli, or the host's route> [--catalog <the host's listing, saved to a file>]
    ```
 
-   [Routes](references/routes.md) says which route is yours. As in step 2, do what `next` says until `result` is `ok`: `launch` keeps each answer, so a rerun adds only the new one. A `stop` has already aborted the round. `ok` returns `launches`, `skipped`, `warnings`, `conventions`, `complexity` and `omitted` (the evidence record's `generated_omitted`). Put each skip with its reason, each warning, and any `conventions` status other than `attached` on the summary's reviewer line; a `note` goes there too.
+   [Routes](references/routes.md) says which route is yours. As in step 2, do what `next` says until `result` is `ok`: `launch` keeps each answer, so a rerun adds only the new one. A `stop` has already aborted the round. `ok` returns `launches`, `skipped`, `warnings`, `conventions`, `complexity` and `omitted` (the evidence record's `generated_omitted`). Put each skip with its reason, `codex_model`, each warning, and any `conventions` status other than `attached` on the summary's reviewer line; a `note` goes there too.
 
 5. **Start every launch in parallel**, after reading its [playbook](reviewers/). First run every `stamp_first` line, all in one Bash call. Then, by `how`:
    - `cli`: run `command` **as printed**, in one Bash call, unsandboxed and with `run_in_background: true`. An edited line matches no approval rule.
-   - `host`: give the host `prompt`, `model`, and any `options` and `provider_instance`, as a read-only review.
+   - `host`: give the host `prompt`, `model`, and any `options`, `reasoning_effort` and `provider_instance`, as a read-only review.
    - `subagent`: start `subagent_type` in the background with `prompt`.
 
    If the host or a permission check refuses a launch, run the command in its `if_refused`, or `if_model_unavailable` when that is the host's answer. An entry with neither has failed. To see what is left to start, run `launch --run <run_id>` again: it gives no line for a reviewer that has started. Never start one twice. Step 8's `collect` saves, classifies and records each one, and the bot.

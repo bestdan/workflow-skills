@@ -16,6 +16,7 @@ Usage:
       [--disposition ran|skipped|timed-out|failed] [--reason <r>] [--model <m>] \
       [--command <tail>] [--duration-s <s> | --stamps <file>] [--route <r>] \
       [--requested-model <m>] [--dispatch-model <id>] [--dispatch-options <json>] \
+      [--task-label <label>] [--model-reason <text>] \
       [--ready-at <epoch>] \
       [--ready-disposition ran|failed|timed-out] [--replace]
   co-review-record-inputs.py label --run-id <id> --label "Reviewer A" \
@@ -393,6 +394,8 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
         "route",
         "requested_model",
         "dispatch_model",
+        "task_label",
+        "model_reason",
         "failure_class",
         "ready_at",
         "ready_disposition",
@@ -1072,6 +1075,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--requested-model")
     p.add_argument("--dispatch-model", help="model ID sent to the launcher")
     p.add_argument("--dispatch-options", help="launcher options as a JSON object")
+    p.add_argument(
+        "--task-label", help="the change's routing label, if it chose the model"
+    )
+    p.add_argument("--model-reason", help="why the round asked for this model")
     p.add_argument("--ready-at", type=epoch)
     p.add_argument("--ready-disposition", choices=("ran", "failed", "timed-out"))
     p.add_argument("--replace", action="store_true")

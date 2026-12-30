@@ -464,7 +464,8 @@ value the path already proves is right, so the installed-versus-checkout propert
 above is preserved rather than traded away. Point `--plugin-root` at anything
 **other** than `${CLAUDE_PLUGIN_ROOT}` only to test the script itself.
 
-It compares each reviewer's shipped rule templates against `permissions.allow`
+It compares each reviewer's shipped rule templates (codex's second model has its own,
+in `skills/co-review/references/codex-model.md`) against `permissions.allow`
 in `~/.claude/settings.json` plus the repo's `.claude/settings.json` /
 `settings.local.json`, and classifies every rule:
 

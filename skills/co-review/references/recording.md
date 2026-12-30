@@ -31,6 +31,9 @@ skipped ones included, and the bot. `collect` settles each one:
   is a ledger failure and counts as a coverage skip.
 - **timed-out**: its deadline passed. So is a requested bot that misses its own.
 
+For codex it also saves `model_reason` and, when the change was profiled, `task_label`:
+[why that model ran](codex-model.md). Older rows have neither.
+
 Join each review through its harness before you report its outcome, the book subagent and
 host-managed children included. Never report a skip for a reviewer whose result is missing.
 A `failure` in coverage still permits reconciliation of the reviews that ran. Delivery uses
