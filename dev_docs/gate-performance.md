@@ -53,8 +53,9 @@ What keeps a check from running in neither job:
 
 To move a different check, change `SPLIT_HARNESS`; the harness job installs no
 tools, so a check that needs `uv`, `claude` or the `mise.toml` pins needs those
-steps too. The macOS job is now about as slow as the gate, so splitting off
-another check shortens CI only as far as that job allows.
+steps too. Splitting off a second check would not shorten CI: the split harness
+and the macOS job now bound it
+([record](research/2026-12-30-two-runner-gate.md)).
 
 ## The orchestrator harness is several files
 

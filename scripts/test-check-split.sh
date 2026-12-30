@@ -21,7 +21,7 @@ stub() {
   printf '#!/bin/sh\necho "STUB %s"\nexit %s\n' "$(basename "$1")" "${2:-0}" >"$1"
   chmod +x "$1"
 }
-for name in dprint claude uv python3; do stub "$tmp/bin/$name"; done
+for name in dprint claude uv python3 git; do stub "$tmp/bin/$name"; done
 for name in dev-docs-layout typecheck lint-python lint-shell lint-temp-paths \
   ensure-bats test-shell test-slow test-other test-tasks-untracked; do
   stub "$tmp/scripts/$name.sh"
@@ -32,6 +32,7 @@ chmod +x "$tmp/scripts/ci-docs-only.sh"
 
 SLOW=scripts/test-slow.sh
 docs=false
+ci=true
 fails=0
 
 ok() { echo "ok   $1"; }
@@ -48,7 +49,7 @@ gate() {
   shift
   label="check.sh $* (docs_only=$docs)"
   : >"$tmp/report"
-  env PATH="$tmp/bin:$PATH" GITHUB_ACTIONS=true GITHUB_OUTPUT="$tmp/report" \
+  env PATH="$tmp/bin:$PATH" GITHUB_ACTIONS="$ci" CI="$ci" GITHUB_OUTPUT="$tmp/report" \
     STUB_DOCS_ONLY="$docs" bash "$tmp/scripts/check.sh" "$@" >"$tmp/out" 2>&1
   rc=$?
   if [ "$rc" = "$want" ]; then ok "$label: rc $rc"; else bad "$label: rc $rc, want $want"; fi
@@ -87,6 +88,10 @@ reports left_out=docs-only
 gate 0 --only "$SLOW" --base HEAD^1
 not_ran test-slow.sh
 reports ran=docs-only
+# A wrong name still fails there, where nothing would have run anyway.
+gate 2 --except scripts/test-gone.sh --base HEAD^1
+gate 2 --only scripts/test-gone.sh --base HEAD^1
+reports ""
 docs=false
 
 # A renamed harness must not pass as left out here and run there.
@@ -94,6 +99,16 @@ gate 2 --except scripts/test-gone.sh
 reports ""
 gate 2 --only scripts/test-gone.sh
 reports ""
+
+# Outside CI, with a cached green full run: the python3 stub answers every cache
+# lookup with a hit. A half runs anyway.
+ci=""
+gate 0
+not_ran test-slow.sh
+gate 0 --only "$SLOW"
+ran test-slow.sh
+gate 2 --except scripts/test-gone.sh
+ci=true
 
 gate 2 --only "$SLOW" --except "$SLOW"
 gate 2 --except "$SLOW" --fast

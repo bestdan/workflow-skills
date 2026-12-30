@@ -134,7 +134,7 @@ fi
 # uv, are not fingerprinted (dev_docs/gate-performance.md says what to do). A full green
 # run covers --fast, --changed and --base too, since each only drops checks from it.
 # --with-evals always runs: evals call a model, and nothing here fingerprints
-# that. CI never uses the cache, so every PR still gets a full run. The record
+# that. --only and --except always run too, so a wrong name still fails. CI never uses the cache, so every PR still gets a full run. The record
 # lives in this worktree's own git dir (--absolute-git-dir, not the common
 # dir), because worktrees share the common dir but not the tree.
 cache_key=""
@@ -144,7 +144,7 @@ if [[ -z "${GITHUB_ACTIONS:-}" && -z "${CI:-}" && "$with_evals" == 0 ]] \
   && cache_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" \
   && cache_key="$(python3 scripts/check-cache.py key)"; then
   cache_record="$cache_dir/check-green.json"
-  if [[ -z "$no_cache" ]]; then
+  if [[ -z "$no_cache$only$except" ]]; then
     python3 scripts/check-cache.py lookup "$cache_record" "$cache_key" && exit 0
   fi
 fi
@@ -417,11 +417,11 @@ if [[ "$with_evals" == 1 ]]; then
   fi
 fi
 
-# A name that matched nothing: on a dev_docs-only diff the check was skipped
-# anyway, and otherwise it is wrong (a renamed harness), so fail before CI can
-# read either half as covering it.
+# A name that matched nothing is wrong (a renamed harness), so fail before CI can
+# read either half as covering it. The exception is a script that a dev_docs-only
+# diff skipped: it exists, and both halves report `docs-only`.
 if [[ -n "$only" && "${#checks[@]}" == 0 ]] || [[ -n "$except" && -z "$left_out" ]]; then
-  if [[ "$docs_only" != 1 ]]; then
+  if [[ "$docs_only" != 1 || ! -f "$only$except" ]]; then
     echo "no check is named $only$except" >&2
     kill_checks
     exit 2
