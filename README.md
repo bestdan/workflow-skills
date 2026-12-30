@@ -51,7 +51,7 @@ static snapshot; `--title` names the change in the header, otherwise the
 patch path is shown).
 
 With no configured reviewer list, unattended and read-only co-review rounds
-select `codex`, `agy`, and `grok`. Add `copilot` or `crush` to `local_reviewers` in
+select `codex` and `agy`. Add `copilot`, `crush` or `grok` to `local_reviewers` in
 `dev_docs/co-review/.co-review.yml` to use them.
 
 **Approve the reviewer commands once.** co-review hands each local reviewer a
