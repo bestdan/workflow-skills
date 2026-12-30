@@ -2647,6 +2647,29 @@ class EarlyFindingTests(EarlyReviewCase):
         self.assertTrue(self.phase_answer("ok", "--early")["late"])
         self.phase("close", "ok", *self.decide(recommendation="another round"))
 
+    def test_the_count_must_be_a_whole_number(self):
+        for wrong in (None, "0", -1, True):
+            given = self.decide(high="deferred", test_review_fixes=wrong)
+            for phase in ("fix-check", "close"):
+                with self.subTest(wrong=wrong, phase=phase):
+                    reply = self.phase(phase, "again", *given)
+                    self.assertIn("must be a whole number", reply["reason"])
+
+    def test_a_finding_is_late_once_the_fix_commit_is_made(self):
+        self.draft("--early", says="1 lost")
+        self.phase("fix-check", "ok", *self.decide())
+        self.commit()
+        # `push` passes the commit, and the PR does not have it yet.
+        self.phase("push", "ok")
+        self.step(self.phase_answer("again", "--early", "--reviewed"), "check")
+        self.assertTrue(self.phase_answer("ok", "--early")["late"])
+        # The fix can still be withdrawn, and then this review is of the final commit.
+        self.git("reset", "-q", "--hard", self.head)
+        self.phase("fix-check", "ok", *self.decide(high="deferred"))
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.waiting()
+        self.assertEqual(self.finish_draft()["state"], "posted")
+
     def test_an_agent_is_not_started_for_a_commit_already_replaced(self):
         self.step(self.phase_answer("again", "--early"), "start")
         self.push_fix()
@@ -2687,6 +2710,29 @@ class EarlyReuseTests(EarlyReviewCase):
         reply = self.phase_answer("again", "--early", "--reviewed")
         self.assertIn("still waiting", reply["reason"])
         self.assertEqual(self.finish_draft()["state"], "posted")
+
+    def test_a_draft_that_ends_after_the_round_is_still_finished(self):
+        self.draft("--early")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        # Its last steps come before the first of the final review.
+        self.step(self.phase_answer("again", "--early", "--reviewed"), "check")
+        self.assertTrue(self.phase_answer("ok", "--early")["late"])
+        self.waiting()
+        self.assertEqual(self.finish_draft()["state"], "posted")
+
+    def test_copies_that_are_ready_when_the_round_ends_are_used(self):
+        self.step(self.phase_answer("again", "--early"), "start")
+        early = self.work
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.assertIn("Start one fresh", self.phase_answer("again", "--early")["next"])
+        self.assertIn("reported as ended", self.phase_answer("again")["reason"])
+        self.assertTrue(early.exists())
+
+    def test_an_early_review_does_not_begin_after_the_round(self):
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.step(self.phase_answer("again"), "start")
+        self.assertEqual(self.phase_answer("ok", "--early")["state"], "not done")
+        self.assertTrue(self.work.exists())
 
     def test_a_draft_under_judgment_is_never_posted_as_it_is(self):
         self.draft("--early")

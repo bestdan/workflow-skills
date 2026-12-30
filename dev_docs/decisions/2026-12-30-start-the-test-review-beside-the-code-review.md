@@ -51,8 +51,27 @@ Full reviews by an agent, for each pull request:
 | Each further round that pushes a fix        | 0      | 1                                   |
 | The judge needs no review, or no rules file | 0      | 0                                   |
 
+## What this does not fix
+
+A long review of a final commit that has a fix. Pull request 121 had nothing wrong in its tests
+and was ready 16m33s after its checks. Its agent took 915 seconds, where the ten before it took 39
+to 235. Setup took under 30 seconds, the judge about 5, and nothing was corrected. 767 of the
+915 went to two runs of a script that planted the agent's own bugs one after another. 502 of those
+were three runs of one slow test file, which took 67 seconds in CI and 154 to 175 on a machine
+with a load of 82 on 12 cores.
+
+Beside the checks, the same review would still be ready about 12 minutes after them. So the prompt
+now tells the agent to run commands side by side, not to repeat what a check does, and to run
+a slow file only for a bug that the others miss. It cuts nothing that the rules ask for. Whether
+agents then take less time is not measured yet.
+
 ## Rejected
 
+- **Have the early agent review only what the fix changed.** The repository's judge would accept
+  such a result, and it would still name the new commit. But the time saved is at most the time from
+  `launch` to the push of the fix, because a long early review is still running then. In 121 that was
+  under 4 minutes, which puts it at about 9 minutes with no margin. The agent would also carry its
+  first conclusions over, and be shown what the code review changed.
 - **Give the findings to the reconciler.** That closes at `collect`, before most early reviews
   would end, and lets a second agent overrule a proof that was run.
 - **Hold the fix commit for the early review.** A slow or stuck agent would then hold up
@@ -64,5 +83,6 @@ Full reviews by an agent, for each pull request:
 
 ## Revisit when
 
-The trial's next pull requests. If most early reviews come after the fix commit, the overlap does
+The trial's next pull requests. If clean ones with a fix are still ready more than 10 minutes late,
+the reviewing agent's time is what to cut, not the order. If most early reviews come after the fix commit, the overlap does
 not pay for the second agent.

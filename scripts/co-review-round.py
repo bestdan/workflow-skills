@@ -3889,6 +3889,9 @@ def read_decisions(
         extra = sorted(set(data) - set(keys))
         if extra:
             raise ValueError(f"unknown key {', '.join(extra)}")
+        tests = data.get("test_review_fixes", 0)
+        if type(tests) is not int or tests < 0:
+            raise ValueError("`test_review_fixes` must be a whole number, 0 or more")
         evidence_script.validate_findings(data["findings"], final=True)
     except (OSError, ValueError) as exc:
         raise record.InputError(f"cannot use {given}: {exc}") from exc
@@ -4634,8 +4637,6 @@ def close_decisions(state: Dict[str, Any], given: str) -> Dict[str, Any]:
             "`test_review_fixes` must say how many findings of the early test review "
             f"the fix commit answers, 0 if none. They are in {early['output']}"
         )
-    elif type(tests) is not int or tests < 0:
-        problems.append("`test_review_fixes` must be a whole number, 0 or more")
     elif tests:
         # No reviewer has read that fix, and no graded finding stands for it.
         if not found:
@@ -5097,7 +5098,8 @@ def overtaken(run_id: str, state: Dict[str, Any], pr: Dict[str, Any]) -> bool:
             raise
         check_final(run_id, pr, fix)
         return True
-    return state["outcome"] in CLOSED
+    # The fix commit is made by the time that `push` passes it.
+    return bool(fix) or state["outcome"] in CLOSED
 
 
 def review_tests(
@@ -5116,7 +5118,9 @@ def review_tests(
     late = False
     if early:
         late = overtaken(run_id, state, pr)
-        if late and kept.get("stage", "start") == "start":
+        begun = "work" in kept and not state.get("fix")
+        # Copies of the final commit can still serve the final review.
+        if late and kept.get("stage", "start") == "start" and not begun:
             raise test_review_script.NotDone(
                 "the round was over before its agent began"
             )
@@ -5489,8 +5493,9 @@ def hold_early(
         next=step,
     )
     save_tests(run_id, kept, stage="held", answer=answer.answer)
-    if late:
-        # Nobody uses it again.
+    state = saved_round(run_id)
+    if state.get("fix") and state["outcome"] in CLOSED:
+        # Nobody uses it again. Without a fix, the final review goes on from it.
         test_review_script.remove(Path(kept["work"]))
     raise answer
 
