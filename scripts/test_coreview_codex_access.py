@@ -53,6 +53,8 @@ FAKE_CODEX = textwrap.dedent(
 
     def models(**extra):
         slug = "other" if mode == "unlisted-model" else "gpt-6.1-terra"
+        if mode == "no-effort-flag":
+            slug = "gpt-6.3-astra"
         entry = dict(slug=slug, default_reasoning_level="low", **extra)
         print(json.dumps({"models": [entry]}))
 
@@ -71,6 +73,8 @@ FAKE_CODEX = textwrap.dedent(
         if mode == "second-server":
             out.append(dict(name="files", transport={}))
         print(json.dumps(out))
+    elif args == ["exec", "--help"]:
+        print("--model")
     elif args[0] == "exec":
         with open(os.path.join(codex_home, "config.toml")) as fh:
             top = fh.read().split("[")[0]
@@ -556,6 +560,34 @@ class HostRoute(AccessCase):
         self.assertEqual(failed.returncode, 0, failed.stderr)
         self.assertNotIn("model", self.row())
 
+    def test_can_answers_as_the_dispatch_would_and_saves_nothing(self):
+        self.opt_in()
+        self.init()
+        self.build_input()
+
+        def can():
+            argv = ["can", "--run", RUN, "--input", self.input, "--model", MODEL]
+            p = subprocess.run(
+                [sys.executable, str(ACCESS), *argv],
+                env=self.env,
+                cwd=self.repo,
+                capture_output=True,
+                text=True,
+            )
+            return p.returncode, p.stdout.strip()
+
+        self.assertEqual(can(), (0, ""))
+        self.env["MODE"] = "logged-out"
+        code, why = can()
+        self.assertEqual(code, 3)
+        self.assertIn("not logged in", why)
+        sidecar = self.runs / "record" / f"{RUN}.inputs" / "codex-access.json"
+        self.assertFalse(sidecar.exists())
+        # Once the host has it, no later yes can take it back.
+        self.assert_host("not logged in")
+        self.env["MODE"] = ""
+        self.assertEqual(can()[0], 3)
+
     def test_a_repo_not_opted_in_stays_with_the_host(self):
         self.init()
         self.build_input()
@@ -583,6 +615,11 @@ class HostRoute(AccessCase):
         with self.subTest("the model this review needs"):
             sidecar.unlink()
             self.assert_host("does not list gpt-9", "--model", "gpt-9")
+        with self.subTest("no --effort flag"):
+            self.env["MODE"] = "no-effort-flag"
+            sidecar.unlink()
+            self.assert_host("has no --effort flag", "--model", "gpt-6.3-astra")
+            self.env["MODE"] = ""
         with self.subTest("no path to run it from"):
             rules = [f"Bash({verb} \"{self.home}/{d}\")" for d in "ab" for verb in
                      ("mkdir -p", "cd")]  # fmt: skip

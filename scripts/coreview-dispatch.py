@@ -162,10 +162,17 @@ _ROSTER_SPEC = importlib.util.spec_from_file_location(
 assert _ROSTER_SPEC is not None and _ROSTER_SPEC.loader is not None
 agy_roster = importlib.util.module_from_spec(_ROSTER_SPEC)
 _ROSTER_SPEC.loader.exec_module(agy_roster)
+_MODEL_SPEC = importlib.util.spec_from_file_location(
+    "coreview_codex_model",
+    Path(__file__).resolve().with_name("coreview_codex_model.py"),
+)
+assert _MODEL_SPEC is not None and _MODEL_SPEC.loader is not None
+codex_model = importlib.util.module_from_spec(_MODEL_SPEC)
+_MODEL_SPEC.loader.exec_module(codex_model)
 
 # Each built-in's pinned model; copilot pins none (its `auto` routing).
 PINS = {
-    "codex": "gpt-6.1-terra",
+    "codex": codex_model.PIN,
     "agy": agy_roster.HYDROGEN,
     "copilot": None,
     "crush": "hyper/deepseek-v4.1-flash-1017",
@@ -949,7 +956,9 @@ def codex_argv(
 ) -> Argv:
     """codex's command as (token, quoted) pairs. Ordinary dispatch renders it
     as a shell line; coreview-codex-access.py runs the tokens, adding its own
-    `flags` and `output` capture around the shared ones."""
+    `flags` and `output` capture around the shared ones. A model with an effort of
+    its own carries it here, so no codex config can lower it."""
+    effort = codex_model.EFFORT.get(model)
     return [
         (exe, False),
         ("exec", False),
@@ -961,6 +970,7 @@ def codex_argv(
         ("project_doc_max_bytes=0", False),
         ("--model", False),
         (model, True),
+        *([("--effort", False), (effort, False)] if effort else []),
         *output,
         (pointer, True),
     ]
@@ -1150,6 +1160,8 @@ def top_level_toml(text: str, names: Sequence[str]) -> Dict[str, str]:
 def codex_effort(model: str, codex_home: Optional[str]) -> str:
     """The reasoning effort `codex exec` runs `model` at under `codex_home`.
 
+    A model in codex_model.EFFORT runs at that, and nothing below applies.
+
     <codex_home> is the argument, else a non-empty $CODEX_HOME, else ~/.codex.
     Only `<codex_home>/config.toml` is read: codex also takes settings from
     layers this does not see (managed or system config, a trusted project's
@@ -1166,6 +1178,8 @@ def codex_effort(model: str, codex_home: Optional[str]) -> str:
     Unset, the pinned model's `default_reasoning_level` from `codex debug
     models` is used, run in <codex_home> so no project config is read.
     """
+    if model in codex_model.EFFORT:
+        return str(codex_model.EFFORT[model])
     base = codex_home or os.environ.get("CODEX_HOME") or os.path.join(home(), ".codex")
     base = os.path.abspath(expand(base))
     if not os.path.isdir(base):

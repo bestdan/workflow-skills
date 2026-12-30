@@ -9,6 +9,11 @@ co-review-snapshot-reader.py's two tools. coreview-dispatch.py's
 that runs this script; nobody runs it by hand.
 
   run --run ID --input PATH --neutral DIR --model M [--dir DIR]
+  can --run ID --input PATH --model M [--dir DIR]
+
+`can` says whether `command codex` would print that line on a host's route, and
+saves nothing: a saved `host` answer stands for the run. It exits 0 for yes, or 3
+with the reason on stdout. co-review-round.py asks before it picks codex's model.
 
 `run` prints codex's review on stdout and everything else on stderr, and exits
 with codex's status, so the dispatch line around it is the ordinary one. After
@@ -364,6 +369,11 @@ def check_cli(model: str) -> None:
             model, json.loads(listed.stdout)
         ):
             raise DiffOnly(f"the codex command line does not list {model}")
+        if (
+            model in dispatch().codex_model.EFFORT
+            and b"--effort" not in ask("exec", "--help").stdout
+        ):
+            raise DiffOnly("the codex command line has no --effort flag")
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise DiffOnly(f"the codex command line could not be checked: {exc}") from exc
 
@@ -475,6 +485,20 @@ def plan(
     # `run` overwrites this once it starts codex.
     record(run, "diff", True, "not started")
     return True
+
+
+def cmd_can(args: argparse.Namespace) -> int:
+    """plan()'s answer for a host's route, without recording it."""
+    try:
+        before = dispatched(args.run)
+        if before.get("started") is True or before.get("route", CLI) != CLI:
+            raise DiffOnly("codex's review was already given out")
+        decide(args.run, args.input, args.dir or dispatch().default_dir())
+        check_cli(args.model)
+    except DiffOnly as exc:
+        print(exc)
+        return 3
+    return 0
 
 
 # --- child processes ----------------------------------------------------------
@@ -951,9 +975,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--neutral", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--dir")
+    c = sub.add_parser("can", help="whether codex could run here, saving nothing")
+    c.add_argument("--run", required=True)
+    c.add_argument("--input", required=True)
+    c.add_argument("--model", required=True)
+    c.add_argument("--dir")
     args = parser.parse_args(argv)
     try:
-        return cmd_run(args)
+        return cmd_can(args) if args.verb == "can" else cmd_run(args)
     except dispatch().Refused as exc:
         warn(str(exc))
         return 2

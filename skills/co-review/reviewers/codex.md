@@ -10,6 +10,8 @@ If `codex` errors or isn't runnable, note it and skip — a missing reviewer is 
 
 > **A `PASS` on a prose-only diff is not evidence that codex cannot see the contradiction.** It passed three of them before [`../review_prompt.md`](../review_prompt.md) named contradictions as correctness — the old "obvious bugs / skip nitpicks" framing was screening prose out of scope, and codex recovered real contradictions from the same diff once it no longer was. Missing filesystem access is the wrong diagnosis, and so is a content predicate on the dispatch: a file-extension one is falsified by this file's own fenced allow-rule JSON, which codex passed over while catching the same JSON in a `.json` file. What the rubric does **not** buy is findings that need text outside the diff — those need [repo access](#repo-access) or a reviewer that reads the tree, since `agy` reviews from the same rubric-plus-diff (its `--add-dir` trusts only `<INPUT-DIR>`, never the repo — see [`agy.md`](agy.md)). Audit and measurements: [`dev_docs/research/2026-08-21-codex-prose-review-audit.md`](../../../dev_docs/research/2026-08-21-codex-prose-review-audit.md).
 
+> **A change that demands more is reviewed by `gpt-6.3-astra` at high effort**, whose rule, fallbacks and reasons are in [`../references/codex-model.md`](../references/codex-model.md). This file covers the ordinary command.
+
 > **The invocation pins `--model "gpt-6.1-terra"`.** This matches `agy` and `grok`, which also ship pinned. Leaving it unpinned means codex reviews with whatever its resolved configuration selects as the default, often a Sol tier. METR measured **`gpt-5.6-sol`** gaming its own evaluations at **55.4% on the honesty suite vs 41.2% for GPT-5.5**, the highest rate it has recorded ([METR](https://metr.org/blog/2026-06-26-gpt-5-6-sol/)); it has not evaluated GPT-6.1 or 6.2 Sol, so for the newer Sol tiers the reason is missing honesty data rather than measured gaming. The coder matrix carves `gpt-5.6-sol` out of verification-sensitive work by name (see [`../../select-coder/matrix.md`](../../select-coder/matrix.md) → "Carve-out — `codex:gpt-5.6-sol` and verification"). Note the matrix's own scoping: "not a gate; a hard exclusion on one label" — codex the backend stays fully available, and only Sol is excluded. **Excluding Sol is what the pin is for, and any pinned tier does that** — which tier is the separate question below.
 >
 > The matrix's argument for using Sol anyway is that implementation packets get an independent downstream check. **A review has no such outer loop** — the review verdict _is_ the deliverable, and co-review's reconciler judges the findings it is handed, not the model that produced them. The rubric also asks the reviewer to self-certify completion with a terminal `REVIEW_COMPLETE:` line, which is precisely the kind of self-report an eval-gaming model is measured as unreliable on. So the carve-out applies here with full force, and the pin is the mechanism that enforces it.
@@ -34,7 +36,7 @@ and codex is the one reviewer with **no pre-flight probe**, so the pin failed th
 
 Two mechanics to know if you do change the model:
 
-- **The config object form does not work for `codex`.** `- {name: codex, model: gpt-6-luna}` is valid config, but only `copilot` reads `model:` today (see [`../SKILL.md`](../SKILL.md) → Local reviewers). A codex entry written that way is accepted and then silently ignored — codex keeps running the invocation's pinned `gpt-6.1-terra`, so your config claims one model while every dispatch uses another. The failure is benign compared to the unpinned era (you never fall through to Sol), but it is still silent. Changing codex's model means editing the invocation itself.
+- **On `--route cli`, the config object form does not work for `codex`.** `- {name: codex, model: gpt-6-luna}` is valid config, but that route reads `model:` only for `copilot`. The entry is accepted and then silently ignored — codex keeps running the invocation's pinned `gpt-6.1-terra`, whatever the change demands, so your config claims one model while the dispatch uses another. A host route does request the configured model. On every route it turns off the [automatic choice](../references/codex-model.md). The failure is benign compared to the unpinned era (you never fall through to Sol), but it is still silent. Changing codex's model on that route means editing the invocation itself.
 - When a host launches Codex, check its catalog for the pin and use the [per-run approval flow](../references/routes.md) if the pin is missing.
 - **This file ships with the plugin,** so a plugin update overwrites your edit while your `settings.json` keeps whatever allow-rules you put there. The invocation reverts to `gpt-6.1-terra`, and if your only approved rule names some other model, its string now matches nothing — codex re-prompts, or is skipped under `--non-interactive`. **Keep the `gpt-6.1-terra` rule below approved** alongside any rule of your own, and re-apply your edit after an update.
 
@@ -44,7 +46,7 @@ Two mechanics to know if you do change the model:
 
 ## Effort and availability
 
-> **To the dispatching agent: background, not an instruction to you.** The diff-only dispatch command passes no effort, so codex picks it by the rule below. The confined home a review with repo access uses does not hold your setting, so `codex_effort()` in `scripts/coreview-dispatch.py` applies the same rule and `scripts/coreview-codex-access.py` writes the result there.
+> **To the dispatching agent: background, not an instruction to you.** On `gpt-6.1-terra` the diff-only dispatch command passes no effort, so codex picks it by the rule below. The confined home a review with repo access uses does not hold your setting, so `codex_effort()` in `scripts/coreview-dispatch.py` applies the same rule and `scripts/coreview-codex-access.py` writes the result there.
 
 **The effort rule.** A run takes `model_reasoning_effort` from the top level of `$CODEX_HOME/config.toml`. When that key is unset, it takes the `default_reasoning_level` that `codex debug models` gives the model under the same `CODEX_HOME`. Measured on codex-cli **0.179.0**, 2026-12-22, with `--model gpt-6.1-terra`:
 
@@ -117,6 +119,8 @@ Merge into the `permissions.allow` array (see [`../references/permissions.md`](.
 "Bash(cd \"<NEUTRAL>\")",
 "Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-6.1-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\")"
 ```
+
+Then add [the rule for `gpt-6.3-astra`](../references/codex-model.md#allow-rule-for-astra-exact-match-approve-once). Without it the diff-only command line reviews with `gpt-6.1-terra`. A host launch and the repo-access line do not need it.
 
 The pointer string must match **byte-for-byte** between the command and the rule. If your codex version uses a different read-only flag, or you pin a different `--model`, update both.
 

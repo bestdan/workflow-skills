@@ -739,7 +739,13 @@ class LaunchCase(RoundCase):
         path.write_text(json.dumps(value))
         return str(path)
 
-    def catalog(self, name="catalog.json", codex=("gpt-6.1-terra",), agy=True):
+    def catalog(
+        self,
+        name="catalog.json",
+        codex=("gpt-6.1-terra",),
+        agy=True,
+        efforts=("low", "medium", "high"),
+    ):
         def provider(instance, driver, models):
             return {
                 "providerInstanceId": instance,
@@ -752,8 +758,10 @@ class LaunchCase(RoundCase):
 
         hydrogen = {"id": "gemini-4-hydrogen", "options": [self.LEVELS]}
         served = [hydrogen] if agy else [{"id": "gemini-4-neon"}]
+        effort = {"id": "reasoningEffort", "values": list(efforts)}
+        options = [effort] if efforts else []
         providers = [
-            provider("codex", "codex", [{"id": m} for m in codex]),
+            provider("codex", "codex", [{"id": m, "options": options} for m in codex]),
             provider("antigravity", "antigravity", served),
         ]
         return self.file(name, {"providers": providers})
@@ -981,6 +989,244 @@ class LaunchGuardTests(LaunchCase):
         self.assertIn("launch", self.saved(self.run_id)["phases"])
         self.world(abort_during_view=self.run_id)
         self.assertIn("aborted", self.launch("stop")["reason"])
+
+
+class CodexModelTests(LaunchCase):
+    PIN, STRONG = "gpt-6.1-terra", "gpt-6.3-astra"
+    BOTH = (PIN, STRONG)
+
+    def setUp(self):
+        super().setUp()
+        self.serve(*self.BOTH)
+
+    def serve(self, *models):
+        listed = json.dumps({"models": [{"slug": m} for m in models]})
+        self.executable(
+            self.bin / "codex",
+            f"#!/bin/sh\nif [ \"$1\" = debug ]; then echo '{listed}'; "
+            "else echo --effort; fi\n",
+        )
+
+    def codex_of(self, *argv):
+        reply = self.launch("ok", *argv)
+        (entry,) = reply["launches"]
+        return entry, reply
+
+    def finished(self, entry):
+        """codex's saved row, once `collect` has its review."""
+        Path(entry["output"]).write_text("- c.py:1: x\nREVIEW_COMPLETE: FINDINGS\n")
+        Path(entry["stamps"]).write_text("1\n2 exit=0\n")
+        self.drive("collect", "--run", self.run_id, "--finished", "codex")
+        rows = self.saved(self.run_id, "meta.json")["reviewers"]
+        (row,) = [r for r in rows if r["name"] == "codex"]
+        return row
+
+    def test_the_label_chooses_and_the_choice_stands(self):
+        self.start(["codex"])
+        entry, reply = self.codex_of("--route", "cli", "--task-label", "architecture")
+        self.assertIn(f'--model "{self.STRONG}" --effort high', entry["command"])
+        self.assertEqual(reply["codex_model"], f"{self.STRONG}, architecture")
+        self.assertEqual(self.codex_of("--task-label", "architecture")[0], entry)
+        refused = self.launch("again", "--task-label", "standard-pr")
+        self.assertIn("already chosen", refused["reason"])
+
+        row = self.finished(entry)
+        self.assertEqual(
+            (row["model"], row["task_label"], row["model_reason"]),
+            (self.STRONG, "architecture", "architecture"),
+        )
+
+    def test_without_a_profile_size_chooses_and_a_warning_says_so(self):
+        self.start(["codex"])
+        entry, reply = self.codex_of("--route", "cli")
+        self.assertIn(f'--model "{self.PIN}" "', entry["command"])
+        self.assertIn("no profile, small by size", reply["codex_model"])
+        self.assertIn("no profile was given", "\n".join(reply["warnings"]))
+
+    def test_a_command_line_that_cannot_run_it_reviews_with_the_pin(self):
+        argv = ("--route", "cli", "--costly", "auth")
+        self.serve(self.PIN)
+        self.start(["codex"])
+        entry, reply = self.codex_of(*argv)
+        self.assertIn(f'--model "{self.PIN}" "', entry["command"])
+        self.assertIn("does not list", "\n".join(reply["warnings"]))
+
+        # Settings that approve only the ordinary command would have it refused.
+        self.serve(*self.BOTH)
+        skill = Path(__file__).resolve().parent.parent / "skills/co-review"
+        rules = [
+            line.strip().rstrip(",")
+            for line in (skill / "reviewers/codex.md").read_text().splitlines()
+            if line.startswith('"Bash(')
+        ][:3]
+        settings = self.home / ".claude/settings.json"
+        listed = ", ".join(rules).replace("<NEUTRAL>", "$HOME/.claude/co-review-cwd")
+        settings.write_text(f'{{"permissions": {{"allow": [{listed}]}}}}')
+        self.start(["codex"])
+        entry, reply = self.codex_of(*argv)
+        self.assertIn(f'--model "{self.PIN}" "', entry["command"])
+        self.assertIn("allow rule is missing from", "\n".join(reply["warnings"]))
+        self.assertEqual(
+            self.finished(entry)["model_reason"],
+            f"costly: auth ({self.STRONG} not used: "
+            "its allow rule is missing from your settings)",
+        )
+
+        # They are Claude Code's settings: a Codex lead does not run under them.
+        self.codex()
+        self.start(["codex"])
+        entry, _ = self.codex_of(*argv)
+        self.assertIn(f'--model "{self.STRONG}"', entry["command"])
+
+    def test_a_host_without_it_reviews_with_the_pin(self):
+        argv = ("--route", "t3", "--task-label", "long-horizon", "--catalog")
+        self.start(["codex"])
+        entry, reply = self.codex_of(*argv, self.catalog())
+        self.assertEqual(entry["model"], self.PIN)
+        self.assertIn(f"{self.STRONG} not used", "\n".join(reply["warnings"]))
+
+        self.start(["codex"])
+        entry, _ = self.codex_of(*argv, self.catalog(codex=self.BOTH))
+        self.assertEqual(entry["model"], self.STRONG)
+        self.assertEqual(entry["options"], {"reasoningEffort": "high"})
+        self.stamp(entry)
+        refusal = ("--rejected", "codex", "--catalog", self.catalog("new.json"))
+        after, reply = self.codex_of(*refusal)
+        self.assertEqual((after["model"], after["attempt"]), (self.PIN, 2))
+        self.assertIn("the host refused it", "\n".join(reply["warnings"]))
+        # The same report again takes nothing more back.
+        self.assertEqual(self.codex_of(*refusal)[0], after)
+
+    def test_a_host_without_high_effort_reviews_with_the_pin(self):
+        argv = ("--route", "t3", "--task-label", "long-horizon", "--catalog")
+        for efforts in (("low", "medium"), ()):
+            with self.subTest(efforts=efforts):
+                self.start(["codex"])
+                listing = self.catalog(codex=self.BOTH, efforts=efforts)
+                entry, reply = self.codex_of(*argv, listing)
+                self.assertEqual(entry["model"], self.PIN)
+                self.assertIn("at high effort", "\n".join(reply["warnings"]))
+
+    def test_with_the_repo_codex_runs_it_whatever_the_host_offers(self):
+        access = self.home / ".claude/co-review-repo-access.json"
+        access.parent.mkdir(exist_ok=True)
+        access.write_text(json.dumps({REPO: ["codex"]}))
+        login = self.home / ".codex/auth.json"
+        login.parent.mkdir(exist_ok=True)
+        login.write_text("LOGIN")
+        argv = ("--route", "t3", "--task-label", "architecture", "--catalog")
+        for listing in (
+            {"codex": (self.PIN,)},
+            {"codex": self.BOTH, "efforts": ("low",)},
+        ):
+            with self.subTest(listing=listing):
+                self.start(["codex", "agy"])
+                reply = self.launch("ok", *argv, self.catalog(**listing))
+                found = {e["reviewer"]: e for e in reply["launches"]}
+                self.assertEqual(found["agy"]["how"], "host")
+                self.assertIn("coreview-codex-access.py", found["codex"]["command"])
+                self.assertIn(f'--model "{self.STRONG}"', found["codex"]["command"])
+                self.assertEqual(reply["codex_model"], f"{self.STRONG}, architecture")
+
+        # Refused by the harness, it goes to the host, which has only the pin.
+        self.start(["codex"])
+        self.codex_of(*argv, self.catalog())
+        entry, reply = self.codex_of("--diff-only", "codex")
+        self.assertEqual((entry["how"], entry["model"]), ("host", self.PIN))
+        self.assertIn(f"{self.STRONG} not used", "\n".join(reply["warnings"]))
+
+        # With no model for it on the host either, the round still ends, with a skip.
+        neither = self.catalog("neither.json", codex=("gpt-6.2-sol",))
+        for flags, answer in ((["--non-interactive"], "ok"), ([], "ask")):
+            with self.subTest(flags=flags):
+                self.start(["codex", "agy"], *flags)
+                self.launch("ok", *argv, neither)
+                self.launch(answer, "--diff-only", "codex")
+                found, skips = self.launches(*([] if flags else ["--decline", "codex"]))
+                self.assertEqual((list(found), list(skips)), (["agy"], ["codex"]))
+
+        # A command line that cannot run it leaves the host its ordinary choice.
+        self.serve(self.PIN)
+        self.start(["codex"])
+        entry, _ = self.codex_of(*argv, self.catalog())
+        self.assertIn("coreview-codex-access.py", entry["command"])
+        self.assertIn(f'--model "{self.PIN}"', entry["command"])
+
+        # Signed out between the check and the dispatch, which gives the host the review.
+        self.serve(*self.BOTH)
+        fake = self.bin / "codex"
+        once = f'if [ "$1" = login ]; then mkdir "{self.home}/asked"; exit; fi\n'
+        self.executable(fake, fake.read_text().replace("\n", "\n" + once, 1))
+        self.start(["codex"])
+        entry, reply = self.codex_of(*argv, self.catalog())
+        self.assertEqual((entry["how"], entry["model"]), ("host", self.PIN))
+        self.assertIn("stopped being usable", "\n".join(reply["warnings"]))
+
+    def test_a_named_model_runs_at_the_effort_the_host_has_and_a_warning_says_so(self):
+        argv = ("--route", "t3", "--pin", f"codex={self.STRONG}", "--catalog")
+        for efforts, said in (
+            (("low", "medium"), "runs at medium effort"),
+            ((), "effort is unverified"),
+            (("medium", "high"), None),
+        ):
+            with self.subTest(efforts=efforts):
+                self.start(["codex"])
+                listing = self.catalog(codex=self.BOTH, efforts=efforts)
+                entry, reply = self.codex_of(*argv, listing)
+                self.assertEqual(entry["model"], self.STRONG)
+                warnings = "\n".join(reply["warnings"])
+                self.assertIn(said or "", warnings)
+                self.assertEqual("effort" in warnings, bool(said))
+
+    def test_a_refused_model_is_not_offered_again(self):
+        self.start(["codex"])
+        argv = ("--route", "t3", "--task-label", "long-horizon", "--catalog")
+        self.stamp(self.codex_of(*argv, self.catalog(codex=self.BOTH))[0])
+        other = "gpt-6.2-sol"
+        listing = self.catalog("new.json", codex=(self.STRONG, other))
+        reply = self.launch("ask", "--rejected", "codex", "--catalog", listing)
+        self.assertIn(other, json.dumps(reply))
+        self.assertNotIn(self.STRONG, json.dumps(reply["eligible"]))
+        entry, reply = self.codex_of("--approve", f"codex={other}")
+        self.assertEqual(entry["model"], other)
+        self.assertTrue(reply["codex_model"].startswith(f"{other}, long-horizon"))
+
+    def test_an_approved_replacement_stands_in_for_the_pin(self):
+        other = "gpt-6.2-sol"
+        host = {"instance": "h", "runnable": True, "models": [other]}
+        self.start(["codex"])
+        argv = ("--route", "editor", "--task-label", "architecture", "--catalog")
+        self.launch("ask", *argv, self.file("host.json", host))
+        entry, reply = self.codex_of("--approve", f"codex={other}")
+        self.assertEqual((entry["model"], entry["requested_model"]), (other, self.PIN))
+        self.assertIn(f"{self.STRONG} not used", "\n".join(reply["warnings"]))
+
+    def test_a_custom_command_named_codex_gets_no_model(self):
+        self.start([{"name": "codex", "command": "cat"}], "--allow-command", "cat")
+        entry, reply = self.codex_of("--route", "cli", "--costly", "auth")
+        self.assertIn("\ncat\n", entry["command"])
+        self.assertNotIn("codex_model", reply)
+
+    def test_a_codex_lead_is_told_the_effort(self):
+        self.codex()
+        self.start(["codex"])
+        argv = ("--route", "codex", "--no-catalog", "--task-label", "architecture")
+        entry, _ = self.codex_of(*argv)
+        self.assertEqual(
+            (entry["model"], entry["reasoning_effort"]), (self.STRONG, "high")
+        )
+
+    def test_a_named_model_or_cheap_single_turns_the_choice_off(self):
+        demanding = ("--task-label", "architecture")
+        self.start(["codex"], "--non-interactive", "--reviewer-set", "cheap-single")
+        entry, reply = self.codex_of("--route", "cli", *demanding)
+        self.assertEqual(reply["codex_model"], f"{self.PIN}, cheap-single")
+        self.assertIn(f'"{self.PIN}"', entry["command"])
+
+        self.start(["codex"], "--reviewer-model", f"codex={self.STRONG}")
+        entry, reply = self.codex_of("--route", "cli", *demanding)
+        self.assertIn(f'"{self.PIN}"', entry["command"])
+        self.assertNotIn("codex_model", reply)
 
 
 class HostLaunchTests(LaunchCase):
@@ -1629,6 +1875,16 @@ class RecordCase(CollectCase):
 
 class RecordTests(RecordCase):
     """`record`, from the reconciler's reply to the ledger, the stamp and the status."""
+
+    def test_the_model_that_ran_is_the_one_reported(self):
+        self.begin(["codex"])
+        self.ran("codex", "- c.py:1: x\nREVIEW_COMPLETE: FINDINGS")
+        argv = ("--finished", "codex", "--actual-model", "codex=gpt-other")
+        prompt = self.collect("ok", *argv)["reconciler"]["prompt"]
+        self.transcript(prompt, self.verdicts("high", "wrong"))
+        said = "no profile, small by size (gpt-6.1-terra not used: replaced)"
+        self.assertEqual(self.record("ok")["codex_model"], f"gpt-other, {said}")
+        self.assertEqual(self.rows()["codex"]["model_reason"], said)
 
     def test_one_command_goes_from_verdicts_to_the_status(self):
         self.begin_record()

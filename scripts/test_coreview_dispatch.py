@@ -203,6 +203,13 @@ class CommandShapes(Base):
                         f"{reviewer}: no playbook rule approves {seg!r}",
                     )
 
+    def test_the_stronger_codex_model_carries_its_effort_and_has_a_rule(self):
+        line = self.render("codex", "--model", "gpt-6.3-astra")
+        (seg,) = [s for s in segments(line) if s.startswith("codex ")]
+        self.assertIn('--model "gpt-6.3-astra" --effort high ', seg)
+        rules = DRIFT.parse_templates(REVIEWERS.parent / "references/codex-model.md")
+        self.assertEqual(rules, [f"Bash({seg})"])
+
     def test_stamps_open_and_close_every_line(self):
         for reviewer in DISPATCH.BUILTINS:
             with self.subTest(reviewer=reviewer):
@@ -1244,6 +1251,7 @@ class Input(Base):
         for name in (
             "coreview-dispatch.py",
             "agy_roster.py",
+            "coreview_codex_model.py",
             "coreview-conventions.sh",
             "coreview-rule-drift.py",
         ):
@@ -1428,6 +1436,12 @@ class CodexEffort(Base):
     def config(self, text, home=None):
         (home or self.codex_home).joinpath("config.toml").write_bytes(
             text.encode("utf-8")
+        )
+
+    def test_the_stronger_model_ignores_the_config(self):
+        self.config('model_reasoning_effort = "low"\n')
+        self.assertEqual(
+            DISPATCH.codex_effort("gpt-6.3-astra", str(self.codex_home)), "high"
         )
 
     def effort(self, codex_home="default", **env):

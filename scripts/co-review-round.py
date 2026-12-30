@@ -91,6 +91,10 @@ launch
               when the config names none.
   --without-conventions
               go on when the review conventions cannot be attached.
+  --task-label, --costly
+              what the change under review demands, which chooses codex's model:
+              references/codex-model.md. Without a profile, its size chooses.
+              `codex_model` in the answer is the model and why.
   Three report a launch that was refused, and change only that reviewer's. Under
   cheap-single, the next candidate can then take its place:
   --diff-only codex      the harness refused codex's repo-access line.
@@ -364,6 +368,7 @@ anchor_script = load("diff-anchor-check")
 args_script = load("co-review-args")
 classify_script = load("coreview_classify")
 dispatch_script = load("coreview-dispatch")
+codex_model = dispatch_script.codex_model
 evidence_script = load("co-review-evidence")
 guard_script = load("coreview-pr-guard")
 record = load("co-review-record-inputs")
@@ -1789,8 +1794,8 @@ def shown(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 SPAWN = (
     "Start each child that has a `task_name` with `spawn_agent`. Give it `task_name`, "
-    "`fork_turns`, its `model` if it has one, and `prompt` unchanged as the message. Its "
-    "ID is the path that `spawn_agent` returns."
+    "`fork_turns`, its `model` and `reasoning_effort` if it has them, and `prompt` "
+    "unchanged as the message. Its ID is the path that `spawn_agent` returns."
 )
 
 
@@ -2144,11 +2149,12 @@ def launch_round(args: argparse.Namespace, state: Dict[str, Any]) -> NoReturn:
     finished = "launch" in state["phases"] and not plan.pop("reopened", False)
     plan.pop("reopened", None)
     if not finished:
+        # First, because the size band and the allow-rules help choose codex's model.
+        if "report" not in plan:
+            plan["report"], plan["unapproved"] = report(state)
         save_launch(run_id, plan)
         settle_reviewers(run_id, state, plan)
         record_plan(run_id, state, plan)
-        if "report" not in plan:
-            plan["report"] = report(state)
     if not finished or any(unstarted(run_id, e) for e in plan["entries"].values()):
         check_dispatch(state, launch_line(run_id))
     if "tests" not in plan:
@@ -2346,6 +2352,7 @@ def learn(
     declined = set(facts.get("declined", [])) | set(args.decline)
     if declined:
         facts["declined"] = sorted(declined)
+    learn_profile(args, plan)
     if args.book:
         facts["book"] = args.book
     if args.without_conventions:
@@ -2362,6 +2369,24 @@ def learn(
         Path(entry["stamps"]).unlink(missing_ok=True)
         plan["reopened"] = True
     return plan
+
+
+def learn_profile(args: argparse.Namespace, plan: Dict[str, Any]) -> None:
+    """What the agent says the change under review demands."""
+    given = {
+        key: getattr(args, key)
+        for key in ("task_label", "costly")
+        if getattr(args, key)
+    }
+    if not given:
+        return
+    if plan.get("codex_model") and given != plan["facts"].get("profile"):
+        again(
+            f"codex's model is already chosen: {said_model(plan)}",
+            "It stands for the round. Run it without a new profile: "
+            + launch_line(args.run),
+        )
+    plan["facts"]["profile"] = given
 
 
 def reopen(args: argparse.Namespace, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2417,6 +2442,9 @@ def reopen(args: argparse.Namespace, plan: Dict[str, Any]) -> List[Dict[str, Any
                 + launch_line(args.run, "--rejected", name, "--catalog", "FILE"),
             )
         facts.setdefault("rejected", {})[name] = entry["model"]
+        if name == "codex" and entry["requested_model"] == wants_strong(plan):
+            settle_for_pin(plan, "the host refused it")
+            plan["codex_model"]["refused_as"] = entry["model"]
         if entry.get("provider_instance"):
             facts.setdefault("instances", {})[name] = entry["provider_instance"]
         plan["attempts"][name] = plan["attempts"].get(name, 1) + 1
@@ -2429,6 +2457,109 @@ def reopen(args: argparse.Namespace, plan: Dict[str, Any]) -> List[Dict[str, Any
     for other in [n for n, e in entries.items() if e.get("reason") == UNSELECTED]:
         del entries[other]
     return [entry]
+
+
+# Which model codex reviews with. scripts/coreview_codex_model.py holds the mapping.
+
+
+def choose_codex(
+    state: Dict[str, Any], plan: Dict[str, Any], todo: List[Dict[str, Any]]
+) -> None:
+    """Choose codex's model once: a relaunch keeps it. A model that somebody named for
+    codex turns the choice off."""
+    codex = next(
+        (r for r in todo if (r["name"], r["kind"]) == ("codex", "builtin")), None
+    )
+    facts = plan["facts"]
+    named_for = {**state["args"]["flags"]["reviewer_models"], **facts.get("pins", {})}
+    if (
+        not codex
+        or plan.get("codex_model")
+        or codex.get("model")
+        or "codex" in named_for
+    ):
+        return
+    if state["args"]["select"] == "first-available":
+        plan["codex_model"] = {"model": codex_model.PIN, "reason": "cheap-single"}
+        return
+    profile = facts.get("profile", {})
+    size = re.search(r"\bsize=([a-z-]+)", "\n".join(plan["report"]["complexity"]))
+    model, reason = codex_model.choose(
+        profile.get("task_label"),
+        profile.get("costly"),
+        size[1] if size else None,
+    )
+    plan["codex_model"] = {"model": model, "reason": reason}
+    if not profile:
+        plan["codex_model"]["unprofiled"] = True
+
+
+def wants_strong(plan: Dict[str, Any]) -> Optional[str]:
+    """The stronger model's name while codex is to run it, else None."""
+    model = (plan.get("codex_model") or {}).get("model")
+    return model if model == codex_model.STRONG else None
+
+
+def settle_for_pin(plan: Dict[str, Any], why: str) -> None:
+    """Review with the ordinary model: better than no codex review at all."""
+    chosen = plan["codex_model"]
+    chosen.update(instead_of=chosen["model"], because=why, model=codex_model.PIN)
+
+
+def why_model(chosen: Dict[str, Any], ran: Optional[str] = None) -> str:
+    """The reason for the choice, and each model that gave way. `ran` is the model that
+    reviewed: an approved replacement or a wrapper can put another in its place."""
+    why = str(chosen["reason"])
+    if "because" in chosen:
+        why += f" ({chosen['instead_of']} not used: {chosen['because']})"
+    if ran and ran != chosen["model"]:
+        why += f" ({chosen['model']} not used: replaced)"
+    return why
+
+
+def said_model(plan: Dict[str, Any], ran: Optional[str] = None) -> str:
+    chosen = plan["codex_model"]
+    return f"{ran or chosen['model']}, {why_model(chosen, ran)}"
+
+
+def model_line(plan: Dict[str, Any], ran: Optional[str] = None) -> Dict[str, str]:
+    """`codex_model` for an answer, when codex was launched on a chosen model."""
+    entry = plan["entries"].get("codex", {})
+    if entry.get("how", "skipped") == "skipped" or not plan.get("codex_model"):
+        return {}
+    return {"codex_model": said_model(plan, ran or entry.get("model"))}
+
+
+def effort_in(options: Dict[str, Any]) -> Optional[str]:
+    """The effort among the options T3 will launch with, when it lists one."""
+    found = [str(v).lower() for k, v in options.items() if "effort" in k.lower()]
+    return found[0] if found else None
+
+
+def effort_warnings(plan: Dict[str, Any]) -> List[str]:
+    """Say so when T3 runs a model that somebody named below its own effort. One the
+    driver chose has gone to PIN instead."""
+    entry = plan["entries"].get("codex", {})
+    wanted = codex_model.EFFORT.get(entry.get("model", ""))
+    if entry.get("how") != "host" or entry.get("route") != "t3" or not wanted:
+        return []
+    effort = effort_in(entry.get("options", {}))
+    if effort == wanted:
+        return []
+    if not effort:
+        return [f"codex: {entry['model']}'s effort is unverified: T3 lists none for it"]
+    return [f"codex: {entry['model']} runs at {effort} effort: T3 offers no {wanted}"]
+
+
+def model_warnings(plan: Dict[str, Any]) -> List[str]:
+    if not model_line(plan):
+        return []
+    chosen, warnings = plan["codex_model"], []
+    if chosen.get("unprofiled"):
+        warnings.append("codex: no profile was given, so size chose its model")
+    if "because" in chosen:
+        warnings.append(f"codex: {chosen['instead_of']} not used: {chosen['because']}")
+    return warnings
 
 
 # Turning each reviewer into a launch or a skip.
@@ -2462,7 +2593,7 @@ def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -
                 name,
                 f"the user {'did not approve its command' if custom else 'declined it'}",
                 **(
-                    {"route": route, "requested_model": pin_for(facts, reviewer)}
+                    {"route": route, "requested_model": pin_for(plan, reviewer)}
                     if hosted_name
                     else {}
                 ),
@@ -2488,6 +2619,7 @@ def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -
             "prints in place of LINE: " + launch_line(run_id, "--book", "LINE"),
         )
 
+    choose_codex(state, plan, todo)
     hosted: Dict[str, Any] = {"selected": [], "skipped": []}
     local = todo
     if route != "cli":
@@ -2513,7 +2645,7 @@ def settle_reviewers(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -
             name,
             miss["status"] + (f": {detail}" if detail else ""),
             route=route,
-            requested_model=pin_for(facts, next(r for r in todo if r["name"] == name)),
+            requested_model=pin_for(plan, next(r for r in todo if r["name"] == name)),
         )
     for choice in hosted["selected"]:
         entries[choice["reviewer"]] = hosted_entry(run_id, state, plan, choice)
@@ -2600,10 +2732,27 @@ def build_input(run_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     return {key: built[key] for key in kept}
 
 
-def pin_for(facts: Dict[str, Any], reviewer: Dict[str, Any]) -> str:
+def pin_for(plan: Dict[str, Any], reviewer: Dict[str, Any]) -> str:
     name = reviewer["name"]
-    pinned = facts.get("pins", {}).get(name) or dispatch_script.PINS.get(name)
+    pinned = plan["facts"].get("pins", {}).get(name)
+    if not pinned and name == "codex":
+        pinned = (plan.get("codex_model") or {}).get("model")
+    pinned = pinned or dispatch_script.PINS.get(name)
     return str(reviewer.get("model") or pinned or NO_PIN)
+
+
+def runs_itself(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> bool:
+    """Whether codex will review from its own command line, which has the repo, on
+    the stronger model, whatever the host offers. This saves no decision."""
+    if plan["facts"].get("diff_only"):
+        return False
+    # Not kept in the plan: the conventions check comes after the reviewers' models.
+    built = plan.get("input") or build_input(run_id, state)
+    if "error" in built:
+        return False
+    argv = ["can", "--run", run_id, "--input", built["input"]]
+    argv += ["--model", codex_model.STRONG]
+    return script("coreview-codex-access.py", *argv)[0] == 0
 
 
 def select_hosted(
@@ -2628,9 +2777,15 @@ def select_hosted(
         argv += ["--capabilities", facts["catalog"], "--catalog", facts["catalog"]]
     else:
         argv.append("--no-catalog")
+    choice = plan.get("codex_model") or {}
+    refused_strong = choice.get("refused_as")
+    # Once codex has left the stronger model, nobody is offered it as a replacement.
+    dropped = refused_strong or choice.get("instead_of")
+    if dropped:
+        argv += ["--refused", f"codex={dropped}"]
     for reviewer in routed:
         name = reviewer["name"]
-        argv += ["--pin", f"{name}={pin_for(facts, reviewer)}"]
+        argv += ["--pin", f"{name}={pin_for(plan, reviewer)}"]
         for flag, fact in (
             ("--capabilities", "listings"),
             ("--catalog", "authorized"),
@@ -2640,8 +2795,12 @@ def select_hosted(
             ("--failed", "failed"),
             ("--approve", "approved"),
         ):
-            if name in facts.get(fact, {}):
-                argv += [flag, f"{name}={facts[fact][name]}"]
+            value = facts.get(fact, {}).get(name)
+            # A refusal of the stronger model says nothing about the ordinary one.
+            if fact == "rejected" and name == "codex" and value == refused_strong:
+                continue
+            if value is not None:
+                argv += [flag, f"{name}={value}"]
     code, out, err = script("co-review-route.py", "select", *argv)
     if code not in (0, 3):
         again(
@@ -2650,6 +2809,35 @@ def select_hosted(
         )
     selection: Dict[str, Any] = json.loads(out)
     action = selection["next"]
+    missed = {
+        s["reviewer"]: s.get("detail") or s["status"] for s in selection["skipped"]
+    }
+    if action and action["action"] == "approve":
+        missed[action["reviewer"]] = "the host does not serve it"
+    if facts["route"] == "t3" and wants_strong(plan):
+        effort = codex_model.EFFORT[codex_model.STRONG]
+        for found in selection["selected"]:
+            offered = effort_in(found.get("options", {}))
+            if found["reviewer"] == "codex" and offered != effort:
+                missed["codex"] = f"the host does not offer it at {effort} effort"
+    if (
+        wants_strong(plan)
+        and "codex" in missed
+        and "codex" not in facts.get("failed", {})
+    ):
+        if not runs_itself(run_id, state, plan):
+            settle_for_pin(plan, missed["codex"])
+            # A question about the replacement must not lose this.
+            save_launch(run_id, plan)
+            return select_hosted(run_id, state, plan, routed)
+        rest = [r for r in routed if r["name"] != "codex"]
+        found = {"selected": [], "skipped": []}
+        if rest:
+            found = select_hosted(run_id, state, plan, rest)
+        strong = codex_model.STRONG
+        own = {"reviewer": "codex", "requested_model": strong, "model": strong}
+        found["selected"].insert(0, {**own, "cli_only": True})
+        return found
     if not action:
         return selection
     name = action["reviewer"]
@@ -2738,7 +2926,19 @@ def local_entry(
             return skipped(name, line.partition("reason=")[2] or line)
     # Only copilot reads a configured model on the command line.
     model = reviewer.get("model") if name == "copilot" else None
+    if name == "codex" and wants_strong(plan):
+        obstacle = codex_model.cli_obstacle()
+        if obstacle:
+            settle_for_pin(plan, obstacle)
+        model = wants_strong(plan)
     rendered = render(run_id, plan, name, "cli", model)
+    # The repo-access line is approved by SKILL.md, not by an exact rule.
+    exact = "coreview-codex-access.py" not in rendered.get("command", "")
+    # Claude Code's settings say nothing about what a Codex lead may run.
+    unapproved = plan.get("unapproved") and not codex_lead()
+    if name == "codex" and model and exact and unapproved:
+        settle_for_pin(plan, "its allow rule is missing from your settings")
+        rendered = render(run_id, plan, name, "cli", None)
     if "error" in rendered:
         return skipped(name, rendered["error"])
     return cli_entry(run_id, rendered)
@@ -2817,6 +3017,16 @@ def hosted_entry(
         return skipped(name, rendered["error"], route=route, requested_model=requested)
     if rendered["dispatch"] == "cli":
         return cli_entry(run_id, rendered)
+    if choice.get("cli_only"):
+        # The answer changed since runs_itself(), and the review is now the host's.
+        settle_for_pin(plan, "codex's own command line stopped being usable")
+        save_launch(run_id, plan)
+        (codex,) = [r for r in state["args"]["reviewers"] if r["name"] == name]
+        found = select_hosted(run_id, state, plan, [codex])
+        if found["selected"]:
+            return hosted_entry(run_id, state, plan, found["selected"][0])
+        why = found["skipped"][0].get("detail") or found["skipped"][0]["status"]
+        return skipped(name, why, route=route, requested_model=codex_model.PIN)
     task = (
         f"Review the file at {rendered['input']}, read-only. It holds a review rubric, "
         "then a diff. Review only that file, as the rubric says."
@@ -2831,6 +3041,9 @@ def hosted_entry(
     entry["if_model_unavailable"] = launch_line(
         run_id, "--rejected", name, "--catalog", "FILE"
     )
+    effort = codex_model.EFFORT.get(choice["model"])
+    if effort and route != "t3":  # T3 takes it in `options`
+        entry["reasoning_effort"] = effort
     if codex_lead() and route != "t3":
         return as_native(run_id, entry, name, entry["attempt"])
     return entry
@@ -2865,6 +3078,10 @@ def record_plan(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> Non
             continue
         extra = ["--replace"] if name in plan["recorded"] else []
         if entry.get("route"):
+            if name == "codex" and plan["facts"].get("diff_only") and "input" in plan:
+                # Its refused line saved the route `cli`, which the recorder holds it to.
+                # Rendering for the host moves that, unless codex has started.
+                render(run_id, plan, name, entry["route"], None)
             extra += [f"--route={entry['route']}"]
             extra += [f"--requested-model={entry['requested_model']}"]
         save(
@@ -2879,9 +3096,10 @@ def record_plan(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> Non
         save_launch(run_id, plan)
 
 
-def report(state: Dict[str, Any]) -> Dict[str, Any]:
-    """The complexity score and the allow-rule check. Neither can end a round."""
-    warnings = []
+def report(state: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """The complexity score and the allow-rule check. Neither can end a round. Also
+    whether the settings approve codex's ordinary line and not its stronger one."""
+    warnings, unapproved = [], False
     code, out, err = script(
         "pr-complexity.py",
         f"--diff-file={state['phases']['prepare']['answer']['raw']}",
@@ -2903,12 +3121,16 @@ def report(state: Dict[str, Any]) -> Dict[str, Any]:
     for entry in found.get("reviewers", []):
         if entry["configured"] and entry["missing"]:
             warnings.append(f"{entry['reviewer']}: an allow rule is missing")
+        if entry["reviewer"] == "codex":
+            lost = "\n".join(entry["missing"])
+            unapproved = codex_model.STRONG in lost and codex_model.PIN not in lost
     shared = found.get("shared") or {}
     if shared.get("configured") and shared["missing"]:
         warnings.append("a shared allow rule is missing")
     if found.get("stale"):
         warnings.append("some allow rules are dead and can go: see /doctor")
-    return {"complexity": out.splitlines() if out else [], "warnings": warnings}
+    said = {"complexity": out.splitlines() if out else [], "warnings": warnings}
+    return said, unapproved
 
 
 def stamped(entry: Dict[str, Any]) -> bool:
@@ -2957,7 +3179,13 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
         skipped=skips,
         **({} if mode_of(state) == "local" else {"bot": BOT}),
         **{k: built[k] for k in ("input", "omitted", "conventions") if k in built},
-        **plan["report"],
+        complexity=plan["report"]["complexity"],
+        warnings=[
+            *plan["report"]["warnings"],
+            *model_warnings(plan),
+            *effort_warnings(plan),
+        ],
+        **model_line(plan),
         collect=collect_line(
             *(run_id, "--findings", "FILE", "--started", "EPOCH", "--ended", "EPOCH"),
             *itertools.chain.from_iterable(
@@ -3166,7 +3394,7 @@ def settle_launched(run_id: str, state: Dict[str, Any], kept: Dict[str, Any]) ->
             continue
         if row["disposition"] == "ran" and said[1]:
             row["model"] = said[1]
-        record_row(run_id, entry, row, replace=name in results)
+        record_row(run_id, state["launch"], entry, row, replace=name in results)
         results[name] = {**row, "said": said}
         save_collect(run_id, kept)
     if "findings" not in facts:
@@ -3272,7 +3500,11 @@ def close_stamps(path: Path, ended: float) -> None:
 
 
 def record_row(
-    run_id: str, entry: Dict[str, Any], row: Dict[str, Any], replace: bool
+    run_id: str,
+    plan: Dict[str, Any],
+    entry: Dict[str, Any],
+    row: Dict[str, Any],
+    replace: bool,
 ) -> None:
     argv = [f"--name={entry['reviewer']}", f"--disposition={row['disposition']}"]
     for key in ("reason", "failure_class", "model"):
@@ -3282,6 +3514,13 @@ def record_row(
         argv.append(f"--stamps={entry['stamps']}")
     if entry.get("requested_model"):
         argv.append(f"--requested-model={entry['requested_model']}")
+    chosen = plan.get("codex_model") if entry["reviewer"] == "codex" else None
+    if chosen:
+        argv.append(
+            f"--model-reason={why_model(chosen, row.get('model') or entry.get('model'))}"
+        )
+        if plan["facts"].get("profile", {}).get("task_label"):
+            argv.append(f"--task-label={plan['facts']['profile']['task_label']}")
     # The recorder knows codex's route when it ran from the command line.
     if entry["how"] == "host":
         argv += [f"--route={entry['route']}", f"--dispatch-model={entry['model']}"]
@@ -3796,6 +4035,10 @@ def recorded(
         summary=round_summary(run_id),
         tree=kept["tree"],
         coverage=state["phases"]["collect"]["answer"]["coverage"],
+        **model_line(
+            state["launch"],
+            state["collect"]["results"].get("codex", {}).get("model"),
+        ),
         written=kept["done"],
         fix_check=command("fix-check", "--run", run_id, "--decisions", "FILE"),
         # The phase that takes the round's last decisions, where there is one.
@@ -5656,6 +5899,8 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--decline", action="append", default=[], metavar="REVIEWER")
     p.add_argument("--book", type=gate_line, metavar="LINE")
     p.add_argument("--without-conventions", action="store_true")
+    p.add_argument("--task-label", choices=sorted(codex_model.MODELS))
+    p.add_argument("--costly", choices=codex_model.COSTLY)
     refused = p.add_mutually_exclusive_group()
     refused.add_argument("--diff-only", choices=["codex"])
     refused.add_argument("--rejected", metavar="REVIEWER")
