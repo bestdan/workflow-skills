@@ -911,6 +911,15 @@ class LaunchTests(LaunchCase):
         self.assertIn("started", self.launch("again", "--diff-only", "codex")["reason"])
         self.assertTrue(self.launch("ok")["launches"][0]["started"])
 
+    def test_the_tests_are_reviewed_beside_the_code_only_where_the_repo_asks(self):
+        for rules, offered in (("404", False), ("there", True)):
+            with self.subTest(rules):
+                self.world(rules=rules)
+                self.start(["codex"])
+                reply = self.launch("ok", "--route", "cli")
+                self.assertEqual("test-review --run" in reply["next"], offered)
+                self.assertEqual("--early" in reply["next"], offered)
+
 
 class LaunchGuardTests(LaunchCase):
     def test_a_pr_that_moved_ends_the_round_and_fails_its_status(self):
@@ -2296,6 +2305,14 @@ class TestReviewCase(CloseCase):
         self.assertEqual(self.step(self.phase_answer("again"), "start"), 0)
         return self.phase_answer("again")
 
+    def draft(self, *argv, says="0 fine"):
+        """An agent reviews before the checks have ended, up to its end."""
+        self.assertEqual(self.step(self.phase_answer("again", *argv), "start"), 0)
+        reply = self.phase_answer("again", *argv)
+        self.assertIn("did not end yet", (self.work / "prompt.md").read_text())
+        (self.work / "result").write_text(says)
+        return reply
+
     def judged(self, result, code):
         """The agent writes `result`, and the command judges it."""
         (self.work / "result").write_text(result)
@@ -2407,10 +2424,12 @@ class TestReviewEndsTests(TestReviewCase):
             self.assert_not_done(self.phase_answer("ok"), "head-moved")
         with self.subTest("while it waits"):
             self.live(self.fix)
-            reply = self.phase_answer("again", "--restart")
-            self.step(reply, "start")
-            self.world(move_on_checks=True, checks=[], busy=True)
-            self.assert_not_done(self.phase_answer("ok"), "head-moved")
+            self.world(checks=[])
+            self.step(self.phase_answer("again", "--restart"), "start")
+            self.phase_answer("again")
+            (self.work / "result").write_text("0 fine")
+            self.world(move_on_checks=True, busy=True)
+            self.assert_not_done(self.phase_answer("ok", "--reviewed"), "head-moved")
 
     def test_a_base_branch_that_changes_ends_it(self):
         self.begin_review()
@@ -2420,22 +2439,22 @@ class TestReviewEndsTests(TestReviewCase):
     def test_a_check_that_never_finishes(self):
         self.end()
         self.finished("in_progress", None)
-        self.step(self.phase_answer("again"), "start")
-        self.assertIn(
-            "still waiting for lost-checks", self.phase_answer("again")["reason"]
-        )
+        self.draft()
+        reply = self.phase_answer("again", "--reviewed")
+        self.assertIn("still waiting for lost-checks", reply["reason"])
         state = self.saved(self.run_id)
         state["test_review"]["wait_from"] -= 20 * 60
         self.state_file().write_text(json.dumps(state))
         reply = self.phase_answer("ok")
         self.assert_not_done(reply, "did not finish within 20 minutes")
         self.assertGreaterEqual(reply["waited_s"], 1200)
-        self.assertEqual(reply["reviewed_s"], 0)
+        self.assertLess(reply["reviewed_s"], 60)
 
     def test_a_check_that_never_starts_is_not_waited_for(self):
         self.end()
-        self.step(self.phase_answer("again"), "start")
-        self.assert_not_done(self.phase_answer("ok"), "no run of lost-checks started")
+        self.draft()
+        reply = self.phase_answer("ok", "--reviewed")
+        self.assert_not_done(reply, "no run of lost-checks started")
 
     def test_a_check_that_saved_no_artifact(self):
         self.end()
@@ -2501,6 +2520,213 @@ class TestReviewEndsTests(TestReviewCase):
         self.assertIn("test-review --run", self.phase("next", "ok")["next"])
         self.phase_answer("ok", "--failed", "x")
         self.assertIn("Nothing", self.phase("next", "ok")["next"])
+
+
+class EarlyReviewCase(TestReviewCase):
+    """A graded round whose test review began beside the code review."""
+
+    RULES = TestReviewCase.RULES.replace("judge.py", '"$TEST_REVIEW_BASE/judge.py"')
+    # Like a real one, it judges what it can while a check is pending.
+    JUDGE = """
+    import os, pathlib, sys
+    given = {k[12:]: v for k, v in os.environ.items() if k.startswith("TEST_REVIEW_")}
+    print("lost-checks:", given["CHECK_LOST_CHECKS"])
+    if pathlib.Path(given["BASE"], "same").exists():
+        sys.exit(0)
+    if not pathlib.Path(given["RESULT"]).exists():
+        sys.exit(2)
+    sys.exit(int(pathlib.Path(given["RESULT"]).read_text().split()[0]))
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.on_base("judge.py", textwrap.dedent(self.JUDGE))
+
+    def on_base(self, name, text):
+        """Put a file on the remote's base branch."""
+        self.git("switch", "-q", "base")
+        (self.repo / name).write_text(text)
+        self.git("add", name)
+        self.git("commit", "-q", "-m", name)
+        self.git("push", "-q", str(self.home / "remote.git"), "HEAD:refs/heads/main")
+        self.git("switch", "-q", "topic")
+
+    def early(self, says):
+        """A whole early review, before any check has ended."""
+        self.draft("--early", says=says)
+        reply = self.phase_answer("again", "--early", "--reviewed")
+        self.assertIn("test-review --run", reply["next"])
+        self.assertIn("--early", reply["next"])
+        self.step(reply, "check")
+        return self.phase_answer("ok", "--early")
+
+    def push_fix(self, **decided):
+        self.phase("fix-check", "ok", *self.decide(**decided))
+        fix = self.commit()
+        self.phase("push", "ok")
+        self.live(fix)
+        return fix
+
+    def waiting(self):
+        self.finished("in_progress", None)
+        return self.phase_answer("again")
+
+    def finish_draft(self):
+        """The checks end, and the same agent completes the early review's draft."""
+        self.finished()
+        reply = self.phase_answer("again")
+        self.assertIn("Send the agent that made this test review", reply["next"])
+        prompt = (self.work / "prompt.md").read_text()
+        self.assertIn("lost-checks` ended with failure", prompt)
+        self.assertIn("can hold a draft", prompt)
+        self.judged("0 whole", 0)
+        return self.phase_answer("ok")
+
+
+class EarlyFindingTests(EarlyReviewCase):
+    """What the early review finds, in time for the fix commit or too late."""
+
+    def test_a_finding_in_time_shares_the_rounds_fix_commit(self):
+        reply = self.early("1 lost")
+        self.assertEqual((reply["state"], reply["late"]), ("findings", False))
+        self.assertIn("lost-checks: pending", Path(reply["output"]).read_text())
+        self.assertEqual(Path(reply["result_file"]).read_text(), "1 lost")
+        self.assertEqual(self.comments(), [])
+        # The round cannot end without an answer to it.
+        nothing = self.decide(high="deferred")
+        self.assertIn(
+            "early test review", self.phase("close", "again", *nothing)["reason"]
+        )
+        # It is a reason to edit, though no graded finding is fixed.
+        given = {"high": "deferred", "applied_behavioural": 1, "test_review_fixes": 1}
+        self.assertTrue(self.phase("fix-check", "ok", *self.decide(**given))["edit"])
+        self.commit()
+        self.phase("push", "ok")
+        self.live(self.git("rev-parse", "HEAD"))
+        reply = self.phase("close", "again", *self.decide(**given))
+        self.assertIn("nobody has reviewed it", reply["reason"])
+        given["recommendation"] = "another round"
+        reply = self.phase("close", "ok", *self.decide(**given))
+        self.assertIn("The next round reviews the tests", reply["next"])
+        self.assertIn("refused", reply["written"]["carry"])
+        self.assertFalse(self.work.exists())
+
+    def test_the_count_must_agree_with_the_round(self):
+        given = {"high": "deferred", "test_review_fixes": 1}
+        again = {"recommendation": "another round"}
+        reply = self.phase("close", "again", *self.decide(**given, **again))
+        self.assertIn("needs an early review with findings", reply["reason"])
+        self.assertIn("must be 0 when nothing was pushed", reply["reason"])
+
+    def test_a_late_finding_does_not_hold_the_round_or_pass_for_the_fix(self):
+        self.draft("--early", says="1 lost")
+        early = self.work
+        fix = self.push_fix()
+        # The round ends with the early agent still at work.
+        self.phase("close", "ok", *self.decide())
+        reply = self.phase_answer("again")
+        self.step(reply, "start")
+        self.assertNotEqual(self.work, early)
+        plan = json.loads((self.work / "plan.json").read_text())
+        self.assertEqual(plan["commit"], fix)
+        final = self.phase_answer("again")
+        self.assertNotIn("1 lost", (self.work / "prompt.md").read_text())
+        self.step(self.phase_answer("again", "--early", "--reviewed"), "check")
+        reply = self.phase_answer("ok", "--early")
+        self.assertEqual((reply["state"], reply["late"]), ("findings", True))
+        self.assertIn("start a new round", reply["next"])
+        self.assertFalse(early.exists())
+        self.assertEqual(self.comments(), [])
+        # The final review still stands where it was.
+        self.assertEqual(self.phase_answer("again")["next"], final["next"])
+
+    def test_a_late_finding_needs_no_count(self):
+        self.draft("--early", says="1 lost")
+        self.push_fix()
+        self.step(self.phase_answer("again", "--early", "--reviewed"), "check")
+        self.assertTrue(self.phase_answer("ok", "--early")["late"])
+        self.phase("close", "ok", *self.decide(recommendation="another round"))
+
+    def test_an_agent_is_not_started_for_a_commit_already_replaced(self):
+        self.step(self.phase_answer("again", "--early"), "start")
+        self.push_fix()
+        reply = self.phase_answer("ok", "--early")
+        self.assertEqual(reply["state"], "not done")
+        self.assertIn("before its agent began", reply["reason"])
+
+    def test_a_head_that_someone_else_moves_ends_it(self):
+        self.draft("--early")
+        self.live("c" * 40)
+        reply = self.phase_answer("ok", "--early", "--reviewed")
+        self.assertEqual(reply["state"], "not done")
+        self.assertIn("head-moved", reply["reason"])
+        self.assertFalse(self.work.exists())
+        self.assertIsNone(self.outcome())
+
+
+class EarlyReuseTests(EarlyReviewCase):
+    """What becomes of the early review once `close` has settled the final commit."""
+
+    def test_a_draft_of_the_final_commit_is_finished_and_not_run_again(self):
+        self.assertEqual(self.early("0 fine")["state"], "no findings")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.assertIn("still waiting", self.waiting()["reason"])
+        reply = self.finish_draft()
+        self.assertEqual((reply["state"], reply["passes"]), ("posted", True))
+        self.assertIn("began with the code review", reply["summary"])
+        self.assertIn("lost-checks: failure", Path(reply["output"]).read_text())
+        (comment,) = self.comments()
+        self.assertIn(f"commit={self.head} ", comment["body"])
+        self.assertIn("0 whole", comment["body"])
+
+    def test_an_agent_at_work_when_the_round_ends_goes_on(self):
+        self.draft("--early")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.waiting()
+        # Its launch named the early command, which now goes on with the final review.
+        reply = self.phase_answer("again", "--early", "--reviewed")
+        self.assertIn("still waiting", reply["reason"])
+        self.assertEqual(self.finish_draft()["state"], "posted")
+
+    def test_a_draft_under_judgment_is_never_posted_as_it_is(self):
+        self.draft("--early")
+        self.step(self.phase_answer("again", "--early", "--reviewed"), "check")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.assertIn("still waiting", self.waiting()["reason"])
+        self.assertEqual(self.comments(), [])
+
+    def test_a_result_with_every_check_in_it_is_posted_as_it_is(self):
+        self.finished()
+        self.step(self.phase_answer("again", "--early"), "start")
+        self.phase_answer("again", "--early")
+        (self.work / "result").write_text("0 fine")
+        self.step(self.phase_answer("again", "--early", "--reviewed"), "check")
+        self.assertTrue(self.phase_answer("ok", "--early")["checks_ended"])
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.assertEqual(self.phase_answer("ok")["state"], "posted")
+        self.assertIn("0 fine", self.comments()[0]["body"])
+
+    def test_a_base_branch_that_moved_means_a_new_review(self):
+        self.early("0 fine")
+        early = self.work
+        self.on_base("other.md", "new rules can be here")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.step(self.phase_answer("again"), "start")
+        self.assertNotEqual(self.work, early)
+        self.assertFalse(early.exists())
+
+    def test_a_change_that_needs_no_review_is_judged_once(self):
+        self.on_base("same", "")
+        self.step(self.phase_answer("again", "--early"), "start")
+        self.assertEqual(self.phase_answer("ok", "--early")["state"], "not needed")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.assertEqual(self.phase_answer("ok")["state"], "not needed")
+
+    def test_a_round_that_ends_early_leaves_no_copies(self):
+        self.draft("--early")
+        self.assertIn("--early", self.phase("next", "ok")["next"])
+        self.assertIn("stop it", self.phase("abort", "ok", "--reason", "x")["next"])
+        self.assertFalse(self.work.exists())
 
 
 class LandedTests(CloseCase):
