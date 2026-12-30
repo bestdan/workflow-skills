@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.348.0] - 2026-12-30
+
+### Features
+
+- pick codex's model by what the change demands [N/A] (#2267) (de8efb00)
+
 ## [2.347.0] - 2026-12-30
 
 ### Features
