@@ -23,7 +23,8 @@ make it `verification-sensitive`. Never ask the user to settle a label. Then giv
   - `data`: a migration, or deleting or overwriting data that cannot be rebuilt
 
 `launch` and `record` answer with `codex_model`, the model and the reason. Copy `record`'s
-to the summary's reviewer line: it names the model that ran. Neither has one when somebody
+to the summary's reviewer line: it names the model you gave `--actual-model`, or else the
+one codex was launched with, which a T3 thread does not confirm. Neither has one when somebody
 named the model or codex was skipped. The first choice stands for the round: a relaunch keeps it.
 
 ## What `launch` does with it
@@ -47,8 +48,9 @@ named the model or codex was skipped. The first choice stands for the round: a r
 ## Effort
 
 Astra reviews at high effort, whatever your codex config says: the command line
-carries `--effort high`, a T3 launch carries it in `options`, and a child of a Codex lead
-in `reasoning_effort`. The one exception is an Astra that somebody named, on a T3 that does
+carries `--effort high`, a T3 launch carries it in `options`, and a launch on any other host
+route, a Codex lead's child included, in `reasoning_effort`. Those routes' catalogs list no
+efforts, so whether the host applies it is unverified. The one known exception is an Astra that somebody named, on a T3 that does
 not offer it at high: it runs at the nearest lower effort, or at an unverified one when T3
 lists none, and a warning says which. Below high it scores under Sol for more money
 ([matrix](../../select-coder/matrix.md)). Terra's effort is unchanged
