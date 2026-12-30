@@ -1023,7 +1023,6 @@ class CodexModelTests(LaunchCase):
 
     def test_the_label_chooses_and_the_choice_stands(self):
         self.start(["codex"])
-        self.launch("again", "--runner-up", "architecture")
         entry, reply = self.codex_of("--route", "cli", "--task-label", "architecture")
         self.assertIn(f'--model "{self.STRONG}" --effort high', entry["command"])
         self.assertEqual(reply["codex_model"], f"{self.STRONG}, architecture")
@@ -1107,6 +1106,51 @@ class CodexModelTests(LaunchCase):
                 entry, reply = self.codex_of(*argv, listing)
                 self.assertEqual(entry["model"], self.PIN)
                 self.assertIn("at high effort", "\n".join(reply["warnings"]))
+
+    def test_with_the_repo_codex_runs_it_whatever_the_host_offers(self):
+        access = self.home / ".claude/co-review-repo-access.json"
+        access.parent.mkdir(exist_ok=True)
+        access.write_text(json.dumps({REPO: ["codex"]}))
+        login = self.home / ".codex/auth.json"
+        login.parent.mkdir(exist_ok=True)
+        login.write_text("LOGIN")
+        argv = ("--route", "t3", "--task-label", "architecture", "--catalog")
+        for listing in (
+            {"codex": (self.PIN,)},
+            {"codex": self.BOTH, "efforts": ("low",)},
+        ):
+            with self.subTest(listing=listing):
+                self.start(["codex", "agy"])
+                reply = self.launch("ok", *argv, self.catalog(**listing))
+                found = {e["reviewer"]: e for e in reply["launches"]}
+                self.assertEqual(found["agy"]["how"], "host")
+                self.assertIn("coreview-codex-access.py", found["codex"]["command"])
+                self.assertIn(f'--model "{self.STRONG}"', found["codex"]["command"])
+                self.assertEqual(reply["codex_model"], f"{self.STRONG}, architecture")
+
+        # Refused by the harness, it goes to the host, which has only the pin.
+        self.start(["codex"])
+        self.codex_of(*argv, self.catalog())
+        entry, reply = self.codex_of("--diff-only", "codex")
+        self.assertEqual((entry["how"], entry["model"]), ("host", self.PIN))
+        self.assertIn(f"{self.STRONG} not used", "\n".join(reply["warnings"]))
+
+        # A command line that cannot run it leaves the host its ordinary choice.
+        self.serve(self.PIN)
+        self.start(["codex"])
+        entry, _ = self.codex_of(*argv, self.catalog())
+        self.assertIn("coreview-codex-access.py", entry["command"])
+        self.assertIn(f'--model "{self.PIN}"', entry["command"])
+
+        # Signed out between the check and the dispatch, which gives the host the review.
+        self.serve(*self.BOTH)
+        fake = self.bin / "codex"
+        once = f'if [ "$1" = login ]; then mkdir "{self.home}/asked"; exit; fi\n'
+        self.executable(fake, fake.read_text().replace("\n", "\n" + once, 1))
+        self.start(["codex"])
+        entry, reply = self.codex_of(*argv, self.catalog())
+        self.assertEqual((entry["how"], entry["model"]), ("host", self.PIN))
+        self.assertIn("stopped being usable", "\n".join(reply["warnings"]))
 
     def test_a_named_model_runs_at_the_effort_the_host_has_and_a_warning_says_so(self):
         argv = ("--route", "t3", "--pin", f"codex={self.STRONG}", "--catalog")

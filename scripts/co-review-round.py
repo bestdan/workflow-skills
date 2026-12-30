@@ -91,7 +91,7 @@ launch
               when the config names none.
   --without-conventions
               go on when the review conventions cannot be attached.
-  --task-label, --runner-up, --costly
+  --task-label, --costly
               what the change under review demands, which chooses codex's model:
               references/codex-model.md. Without a profile, its size chooses.
               `codex_model` in the answer is the model and why.
@@ -2375,16 +2375,11 @@ def learn_profile(args: argparse.Namespace, plan: Dict[str, Any]) -> None:
     """What the agent says the change under review demands."""
     given = {
         key: getattr(args, key)
-        for key in ("task_label", "runner_up", "costly")
+        for key in ("task_label", "costly")
         if getattr(args, key)
     }
     if not given:
         return
-    if "runner_up" in given and "task_label" not in given:
-        again(
-            "--runner-up was given without --task-label",
-            "Give both, as references/codex-model.md says.",
-        )
     if plan.get("codex_model") and given != plan["facts"].get("profile"):
         again(
             f"codex's model is already chosen: {said_model(plan)}",
@@ -2491,7 +2486,6 @@ def choose_codex(
     size = re.search(r"\bsize=([a-z-]+)", "\n".join(plan["report"]["complexity"]))
     model, reason = codex_model.choose(
         profile.get("task_label"),
-        profile.get("runner_up"),
         profile.get("costly"),
         size[1] if size else None,
     )
@@ -2747,6 +2741,20 @@ def pin_for(plan: Dict[str, Any], reviewer: Dict[str, Any]) -> str:
     return str(reviewer.get("model") or pinned or NO_PIN)
 
 
+def runs_itself(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> bool:
+    """Whether codex will review from its own command line, which has the repo, on
+    the stronger model, whatever the host offers. This saves no decision."""
+    if plan["facts"].get("diff_only"):
+        return False
+    # Not kept in the plan: the conventions check comes after the reviewers' models.
+    built = plan.get("input") or build_input(run_id, state)
+    if "error" in built:
+        return False
+    argv = ["can", "--run", run_id, "--input", built["input"]]
+    argv += ["--model", codex_model.STRONG]
+    return script("coreview-codex-access.py", *argv)[0] == 0
+
+
 def select_hosted(
     run_id: str,
     state: Dict[str, Any],
@@ -2817,8 +2825,17 @@ def select_hosted(
         and "codex" in missed
         and "codex" not in facts.get("failed", {})
     ):
-        settle_for_pin(plan, missed["codex"])
-        return select_hosted(run_id, state, plan, routed)
+        if not runs_itself(run_id, state, plan):
+            settle_for_pin(plan, missed["codex"])
+            return select_hosted(run_id, state, plan, routed)
+        rest = [r for r in routed if r["name"] != "codex"]
+        found = {"selected": [], "skipped": []}
+        if rest:
+            found = select_hosted(run_id, state, plan, rest)
+        strong = codex_model.STRONG
+        own = {"reviewer": "codex", "requested_model": strong, "model": strong}
+        found["selected"].insert(0, {**own, "cli_only": True})
+        return found
     if not action:
         return selection
     name = action["reviewer"]
@@ -2998,6 +3015,15 @@ def hosted_entry(
         return skipped(name, rendered["error"], route=route, requested_model=requested)
     if rendered["dispatch"] == "cli":
         return cli_entry(run_id, rendered)
+    if choice.get("cli_only"):
+        # The answer changed since runs_itself(), and the review is now the host's.
+        settle_for_pin(plan, "codex's own command line stopped being usable")
+        (codex,) = [r for r in state["args"]["reviewers"] if r["name"] == name]
+        found = select_hosted(run_id, state, plan, [codex])
+        if found["selected"]:
+            return hosted_entry(run_id, state, plan, found["selected"][0])
+        why = found["skipped"][0].get("detail") or found["skipped"][0]["status"]
+        return skipped(name, why, route=route, requested_model=codex_model.PIN)
     task = (
         f"Review the file at {rendered['input']}, read-only. It holds a review rubric, "
         "then a diff. Review only that file, as the rubric says."
@@ -5867,7 +5893,6 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--book", type=gate_line, metavar="LINE")
     p.add_argument("--without-conventions", action="store_true")
     p.add_argument("--task-label", choices=sorted(codex_model.MODELS))
-    p.add_argument("--runner-up", choices=sorted(codex_model.MODELS))
     p.add_argument("--costly", choices=codex_model.COSTLY)
     refused = p.add_mutually_exclusive_group()
     refused.add_argument("--diff-only", choices=["codex"])

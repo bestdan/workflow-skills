@@ -46,21 +46,15 @@ BAD_SHAPE = (KeyError, TypeError, AttributeError)
 
 def choose(
     label: Optional[str],
-    runner_up: Optional[str] = None,
     costly: Optional[str] = None,
     band: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """The model for a change, and why. `runner_up` means the label was a close call."""
+    """The model for a change, and why."""
     said = [label] if label else []
-    if runner_up:
-        said.append(f"runner-up {runner_up}")
     if costly:
         said.append(f"costly: {costly}")
     if label or costly:
-        strong = costly or STRONG in (
-            MODELS.get(label or ""),
-            MODELS.get(runner_up or ""),
-        )
+        strong = costly or MODELS.get(label or "") == STRONG
         return STRONG if strong else PIN, ", ".join(said)
     return (
         STRONG if band in STRONG_BANDS else PIN,

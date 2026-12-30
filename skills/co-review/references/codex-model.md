@@ -14,8 +14,7 @@ task of making it, and derive its label from the table there. Size alone never r
 score: a 2,000-line rename is `mechanical-bulk`. That the change is being reviewed does not
 make it `verification-sensitive`. Never ask the user to settle a label. Then give `launch`:
 
-- `--task-label <label>`
-- `--runner-up <label>`, only when the profile's `confidence` is `low`
+- `--task-label <label>`, the first choice even when the profile's `confidence` is `low`
 - `--costly <what>`, only when a mistake in this change would be costly or hard to undo.
   The change must alter how one of these behaves, not only sit near it, mention it or test it:
   - `auth`: who may sign in, or what an identity, token, sandbox or approval rule permits
@@ -38,7 +37,9 @@ reviewer line. The first choice stands for the round: a relaunch keeps it.
   host or an account that does not serve Astra, a T3 catalog that does not offer it at
   high effort, a codex too old for `--effort`, and, for a Claude lead's diff-only command
   line, settings that approve Terra's command but not Astra's. Astra is then not offered
-  as a replacement either. Terra keeps its own one retry: if the host refuses it too, an
+  as a replacement either. In a repo with [codex repo access](routes.md#codex-with-repo-access)
+  codex runs from its own command line, so what the host offers does not matter there when
+  that command line can run Astra. Terra keeps its own one retry: if the host refuses it too, an
   attended round may offer you another model to approve. A review that started on Astra
   and failed is a failed review: it is not run again on Terra.
 

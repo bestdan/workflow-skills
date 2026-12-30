@@ -18,29 +18,13 @@ class Choice(unittest.TestCase):
         for given, model, reason in (
             (("architecture",), STRONG, "architecture"),
             (("standard-pr",), PIN, "standard-pr"),
-            # A close call counts from either side.
-            (
-                ("standard-pr", "architecture"),
-                STRONG,
-                "standard-pr, runner-up architecture",
-            ),
-            (
-                ("architecture", "standard-pr"),
-                STRONG,
-                "architecture, runner-up standard-pr",
-            ),
-            (
-                ("mechanical-bulk", "standard-pr"),
-                PIN,
-                "mechanical-bulk, runner-up standard-pr",
-            ),
             # A costly mistake outranks an easy label, and needs none.
-            (("standard-pr", None, "auth"), STRONG, "standard-pr, costly: auth"),
-            ((None, None, "data"), STRONG, "costly: data"),
+            (("standard-pr", "auth"), STRONG, "standard-pr, costly: auth"),
+            ((None, "data"), STRONG, "costly: data"),
             # Size speaks only when there is no profile.
-            (("mechanical-bulk", None, None, "very-large"), PIN, "mechanical-bulk"),
-            ((None, None, None, "medium"), PIN, "no profile, medium by size"),
-            ((None, None, None, "large"), STRONG, "no profile, large by size"),
+            (("mechanical-bulk", None, "very-large"), PIN, "mechanical-bulk"),
+            ((None, None, "medium"), PIN, "no profile, medium by size"),
+            ((None, None, "large"), STRONG, "no profile, large by size"),
             ((None,), PIN, "no profile or size"),
         ):
             with self.subTest(given=given):
