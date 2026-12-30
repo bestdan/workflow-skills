@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.347.0] - 2026-12-30
+
+### Features
+
+- narrow the unattended fallback [N/A] (#2266) (f2ce6322)
+
 ## [2.346.0] - 2026-12-30
 
 ### Features
