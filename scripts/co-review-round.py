@@ -2472,7 +2472,9 @@ def choose_codex(
 ) -> None:
     """Choose codex's model once: a relaunch keeps it. A model that somebody named for
     codex turns the choice off."""
-    codex = next((r for r in todo if r["name"] == "codex"), None)
+    codex = next(
+        (r for r in todo if (r["name"], r["kind"]) == ("codex", "builtin")), None
+    )
     facts = plan["facts"]
     named_for = {**state["args"]["flags"]["reviewer_models"], **facts.get("pins", {})}
     if (
@@ -2510,13 +2512,16 @@ def settle_for_pin(plan: Dict[str, Any], why: str) -> None:
     chosen.update(instead_of=chosen["model"], because=why, model=codex_model.PIN)
 
 
-def said_model(plan: Dict[str, Any]) -> str:
-    chosen = plan["codex_model"]
-    return f"{chosen['model']}, {chosen['reason']}" + (
+def why_model(chosen: Dict[str, Any]) -> str:
+    return str(chosen["reason"]) + (
         f" ({chosen['instead_of']} not used: {chosen['because']})"
         if "because" in chosen
         else ""
     )
+
+
+def said_model(plan: Dict[str, Any]) -> str:
+    return f"{plan['codex_model']['model']}, {why_model(plan['codex_model'])}"
 
 
 def model_line(plan: Dict[str, Any]) -> Dict[str, str]:
@@ -2739,7 +2744,12 @@ def select_hosted(
         argv += ["--capabilities", facts["catalog"], "--catalog", facts["catalog"]]
     else:
         argv.append("--no-catalog")
-    refused_strong = (plan.get("codex_model") or {}).get("refused_as")
+    choice = plan.get("codex_model") or {}
+    refused_strong = choice.get("refused_as")
+    # Once codex has left the stronger model, nobody is offered it as a replacement.
+    dropped = refused_strong or choice.get("instead_of")
+    if dropped:
+        argv += ["--refused", f"codex={dropped}"]
     for reviewer in routed:
         name = reviewer["name"]
         argv += ["--pin", f"{name}={pin_for(plan, reviewer)}"]
@@ -2771,6 +2781,12 @@ def select_hosted(
     }
     if action and action["action"] == "approve":
         missed[action["reviewer"]] = "the host does not serve it"
+    if facts["route"] == "t3" and wants_strong(plan):
+        effort = codex_model.EFFORT[codex_model.STRONG]
+        for found in selection["selected"]:
+            levels = [str(v).lower() for v in found.get("options", {}).values()]
+            if found["reviewer"] == "codex" and effort not in levels:
+                missed["codex"] = f"the host does not offer it at {effort} effort"
     if (
         wants_strong(plan)
         and "codex" in missed
@@ -2874,7 +2890,9 @@ def local_entry(
     rendered = render(run_id, plan, name, "cli", model)
     # The repo-access line is approved by SKILL.md, not by an exact rule.
     exact = "coreview-codex-access.py" not in rendered.get("command", "")
-    if name == "codex" and model and exact and plan.get("unapproved"):
+    # Claude Code's settings say nothing about what a Codex lead may run.
+    unapproved = plan.get("unapproved") and not codex_lead()
+    if name == "codex" and model and exact and unapproved:
         settle_for_pin(plan, "its allow rule is missing from your settings")
         rendered = render(run_id, plan, name, "cli", None)
     if "error" in rendered:
@@ -3436,7 +3454,7 @@ def record_row(
         argv.append(f"--requested-model={entry['requested_model']}")
     chosen = plan.get("codex_model") if entry["reviewer"] == "codex" else None
     if chosen:
-        argv.append(f"--model-reason={chosen['reason']}")
+        argv.append(f"--model-reason={why_model(chosen)}")
         if plan["facts"].get("profile", {}).get("task_label"):
             argv.append(f"--task-label={plan['facts']['profile']['task_label']}")
     # The recorder knows codex's route when it ran from the command line.

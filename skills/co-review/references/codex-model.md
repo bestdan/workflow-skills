@@ -34,9 +34,11 @@ reviewer line. The first choice stands for the round: a relaunch keeps it.
 - **A model somebody named for codex** (`model:` in the config, `--reviewer-model codex=…`
   or `--pin codex=…`) turns the choice off. Each of those means what it did before.
 - **Astra cannot run:** codex reviews with Terra, and a warning says why. That covers a
-  host or an account that does not serve Astra, a codex too old for `--effort`, and
-  settings that approve Terra's command but not Astra's. A review that started on Astra
-  and failed is a failed review: it is not run again on Terra.
+  host or an account that does not serve Astra, a T3 catalog that does not offer it at
+  high effort, a codex too old for `--effort`, and, for a Claude lead's diff-only command
+  line, settings that approve Terra's command but not Astra's. Astra is then not offered
+  as a replacement either. A review that started on Astra and failed is a failed review:
+  it is not run again on Terra.
 
 ## Effort
 
@@ -51,7 +53,8 @@ because codex-cli 0.180.0 calls `-c model_reasoning_effort` deprecated. `--model
 ## Allow-rule for Astra (exact-match, approve once)
 
 Add it beside [codex's other rules](../reviewers/codex.md#permission-allow-rule-exact-match-approve-once),
-which it needs too. Without it, a machine that has those rules reviews with Terra.
+which it needs too. Without it, a machine that has those rules runs the diff-only command
+line on Terra. A host launch and the repo-access line do not need it.
 
 ```json
 "Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-6.3-astra\" --effort high \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\")"

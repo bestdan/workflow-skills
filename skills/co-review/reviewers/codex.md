@@ -120,7 +120,7 @@ Merge into the `permissions.allow` array (see [`../references/permissions.md`](.
 "Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-6.1-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\")"
 ```
 
-Then add [the rule for `gpt-6.3-astra`](../references/codex-model.md#allow-rule-for-astra-exact-match-approve-once). Without it codex stays on `gpt-6.1-terra` for every review.
+Then add [the rule for `gpt-6.3-astra`](../references/codex-model.md#allow-rule-for-astra-exact-match-approve-once). Without it the diff-only command line reviews with `gpt-6.1-terra`. A host launch and the repo-access line do not need it.
 
 The pointer string must match **byte-for-byte** between the command and the rule. If your codex version uses a different read-only flag, or you pin a different `--model`, update both.
 

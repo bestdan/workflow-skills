@@ -24,9 +24,10 @@ dispatch, and `skipped` the terminal misses with their status and detail.
 A launcher rejection with model_unavailable is a fact for the next call:
 --rejected REVIEWER=MODEL with the launcher's choices as --capabilities
 REVIEWER=, plus --provider-instance REVIEWER=ID naming the instance that
-rejected it. Keep the listing that authorized the launch as --catalog
-REVIEWER= in case the refresh omits the rejected model. MODEL may be the pin
-or, on t3, its resolved host ID. Retry a rejected pin once with an approved
+rejected it. --refused REVIEWER=MODEL names a model the caller has already
+moved off: it is never offered or accepted as a replacement. Keep the listing
+that authorized the launch as --catalog REVIEWER= in case the refresh omits the
+rejected model. MODEL may be the pin or, on t3, its resolved host ID. Retry a rejected pin once with an approved
 replacement the provider serves. Skip a rejected retry or an unapproved change.
 For other pre-start launcher rejections, --failed REVIEWER=STATUS skips the
 reviewer with that status before model resolution.
@@ -129,6 +130,7 @@ def resolve_one(
     searched: Optional[str] = None,
     pin_rejected: bool = False,
     provider_instance: Optional[str] = None,
+    refused: Optional[str] = None,
 ) -> dict[str, Any]:
     """Resolve one reviewer's model on `route`; the `resolve` subcommand's core."""
     if route == "cli":
@@ -189,6 +191,8 @@ def resolve_one(
         elif not no_catalog or route == "t3":
             raise InputError(f"--capabilities is required for the {route} route")
         excluded = {"gpt-5.6-sol"} if reviewer == "codex" else set()
+        if refused:
+            excluded.add(refused)
         if pin_rejected:
             # A refresh may retain only a bare ID. Never offer or retry the
             # rejected pin under another name, even with a standing approval.
@@ -303,6 +307,7 @@ def select(args: argparse.Namespace) -> int:
     instances = keyed(args.provider_instance, "--provider-instance")
     rejected = keyed(args.rejected, "--rejected")
     failed = keyed(args.failed, "--failed")
+    moved_off = keyed(args.refused, "--refused")
     declined = set(args.decline or ())
     caps_default, caps = per_reviewer(args.capabilities)
     if args.no_catalog and caps_default:
@@ -373,6 +378,7 @@ def select(args: argparse.Namespace) -> int:
             searched=searched.get(name),
             pin_rejected=refused is not None,
             provider_instance=instances.get(name),
+            refused=moved_off.get(name),
         )
         status = result["status"]
         action: Optional[dict[str, Any]] = None
@@ -510,6 +516,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="append",
         metavar="REVIEWER=MODEL",
         help="the launcher rejected MODEL with model_unavailable",
+    )
+    s.add_argument(
+        "--refused",
+        action="append",
+        metavar="REVIEWER=MODEL",
+        help="a model never to offer or accept as REVIEWER's replacement",
     )
     s.add_argument(
         "--failed",

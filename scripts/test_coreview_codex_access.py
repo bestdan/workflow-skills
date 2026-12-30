@@ -53,6 +53,8 @@ FAKE_CODEX = textwrap.dedent(
 
     def models(**extra):
         slug = "other" if mode == "unlisted-model" else "gpt-6.1-terra"
+        if mode == "no-effort-flag":
+            slug = "gpt-6.3-astra"
         entry = dict(slug=slug, default_reasoning_level="low", **extra)
         print(json.dumps({"models": [entry]}))
 
@@ -71,6 +73,8 @@ FAKE_CODEX = textwrap.dedent(
         if mode == "second-server":
             out.append(dict(name="files", transport={}))
         print(json.dumps(out))
+    elif args == ["exec", "--help"]:
+        print("--model")
     elif args[0] == "exec":
         with open(os.path.join(codex_home, "config.toml")) as fh:
             top = fh.read().split("[")[0]
@@ -583,6 +587,11 @@ class HostRoute(AccessCase):
         with self.subTest("the model this review needs"):
             sidecar.unlink()
             self.assert_host("does not list gpt-9", "--model", "gpt-9")
+        with self.subTest("no --effort flag"):
+            self.env["MODE"] = "no-effort-flag"
+            sidecar.unlink()
+            self.assert_host("has no --effort flag", "--model", "gpt-6.3-astra")
+            self.env["MODE"] = ""
         with self.subTest("no path to run it from"):
             rules = [f"Bash({verb} \"{self.home}/{d}\")" for d in "ab" for verb in
                      ("mkdir -p", "cd")]  # fmt: skip
