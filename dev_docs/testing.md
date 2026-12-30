@@ -315,3 +315,5 @@ instead of racing a real one. That does not reach bash's `SECONDS`, a real
 Before adding concurrency anywhere in the gate, grep for `sleep`, `SECONDS`,
 `--timeout`, and polling loops in the suites it touches, and read
 [`gate-performance.md`](gate-performance.md).
+
+Temporary probe line.
