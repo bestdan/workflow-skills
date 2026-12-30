@@ -46,6 +46,7 @@ always_human:
   # scripts/typecheck.sh is gate too, but under additive_only below.
   - scripts/check.sh
   - scripts/ci-docs-only.sh
+  - scripts/ci-gate-verdict.sh
   - scripts/lint-*.sh
   - scripts/validate.py
   - scripts/validate.py.lock
