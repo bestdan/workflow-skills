@@ -26,6 +26,10 @@ support live.
 | [**revert-landing**](commands/revert-landing.md)   | `/revert-landing <pr> [--repo <owner/name>] [--reason <text>]`        | Open a `fix: revert #<pr> (<title>)` PR of a merged PR's squash commit, so the undo of a bad landing ships in the next release, and check its diff mirrors the original's.                                                                                              |
 | [**local-review**](skills/local-review/SKILL.md)   | "let me look over these changes", "open the diff so I can comment"    | Open a GitHub-style split-diff UI on localhost so _you_ read an agent's changes and leave inline line comments; the feedback is written to a file the agent acts on. Local-only — nothing touches GitHub unless you flag a comment for it.                              |
 
+With no configured reviewer list, unattended co-review selects `codex`, `agy`,
+and `grok`. Add `copilot` or `crush` to `local_reviewers` in
+`dev_docs/co-review/.co-review.yml` to use them.
+
 **Run local-review by hand** (no agent needed): the server is a plain script —
 alias it once and review any patch:
 

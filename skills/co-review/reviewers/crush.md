@@ -1,6 +1,6 @@
 # co-review reviewer — `crush` (Charm Crush CLI)
 
-`crush` is a built-in default reviewer. It is a **provider-agnostic** terminal agent: the binary is Charm's, the model is whatever you point it at. This invocation pins **`hyper/deepseek-v4.1-flash-1017`** — DeepSeek V4.1 Flash served by [Charm Hyper](https://hyper.charm.land/) — so its voice is an **open-weight** one, distinct from Claude (the main agent), OpenAI (`codex`), and GitHub-routed (`copilot`). That is the whole reason it earns a slot: it is the only reviewer in the pool whose model shares no training lineage with another.
+`crush` is a built-in reviewer available when listed in `local_reviewers`. It is a **provider-agnostic** terminal agent: the binary is Charm's, the model is whatever you point it at. This invocation pins **`hyper/deepseek-v4.1-flash-1017`** — DeepSeek V4.1 Flash served by [Charm Hyper](https://hyper.charm.land/) — so its voice is an **open-weight** one, distinct from Claude (the main agent), OpenAI (`codex`), and GitHub-routed (`copilot`). That is the whole reason it earns a slot: it is the only reviewer in the pool whose model shares no training lineage with another.
 
 Its dispatch line is rendered by `scripts/coreview-dispatch.py command crush`, which `launch` runs; this file says why that line has the shape it has.
 

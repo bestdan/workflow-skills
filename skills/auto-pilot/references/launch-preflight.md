@@ -147,6 +147,7 @@ so nothing prompts when no human can answer:
 - **Co-review reviewer set** — resolve `/co-review`'s reviewer set from
   `.co-review.yml` into the concrete list that will run under `--non-interactive`
   (bounded per-reviewer timeouts; the reviewer prompt is never asked mid-run).
+  With no list, use co-review's [unattended fallback](../../co-review/SKILL.md#non-interactive-mode).
   For a **time-boxed run** (`--until` set), default to a **fast reviewer set**
   (codex + Claude + reconciler) over one that includes the slower cloud
   reviewers (`agy` / `copilot` / `grok`); cloud reviewers are **optional/skippable** in
