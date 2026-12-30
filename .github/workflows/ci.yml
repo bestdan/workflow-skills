@@ -5,11 +5,12 @@ name: CI
 # `just check`, so CI and local can never drift. Between them they are one full
 # run: `quality` leaves out the gate's slowest check, `split-harness` runs only
 # that one, and `verdict` holds the required check name, "Deterministic gate",
-# passing only when both did (dev_docs/gate-performance.md, "Two runners in CI"). Behavioral evals are NOT here — they are
-# opt-in and live in evals.yml (manual workflow_dispatch). On a pull_request,
-# both halves also pass --base HEAD^1 so check.sh itself can skip the slow
-# shell/bats suites on a dev_docs-only PR (see check.sh's own comment); a push
-# to main always runs the full gate, unnarrowed, as the backstop.
+# passing only when both did (dev_docs/gate-performance.md, "Two runners in CI").
+# Behavioral evals are NOT here — they are opt-in and live in evals.yml (manual
+# workflow_dispatch). On a pull_request, both halves also pass --base HEAD^1 so
+# check.sh itself can skip the slow shell/bats suites on a dev_docs-only PR (see
+# check.sh's own comment); a push to main always runs the full gate, unnarrowed,
+# as the backstop.
 #
 # The `macos` job is deliberately NOT that entrypoint — see its own comment for
 # why running check.sh twice would buy nothing. It is a second HOST, not a

@@ -44,7 +44,8 @@ beside it. In `.github/workflows/ci.yml`:
 What keeps a check from running in neither job:
 
 - `SPLIT_HARNESS` is set once in `ci.yml`, and `check.sh` fails either half
-  when no check has that name.
+  when no check has that name. On a `dev_docs`-only diff it checks only that the
+  file exists, since no such diff can change the name.
 - Each half reports what it left out or ran, only after a green run. The
   verdict fails unless the two match and both jobs ended in `success`. It runs
   `always()`, because GitHub counts a skipped required check as passed.
@@ -271,7 +272,8 @@ The fingerprint, computed by `scripts/check-cache.py`, covers:
 Only a full run stores it, and only when the tree still matches at the end, so
 a file edited while the gate ran is not recorded as green. A green full run
 satisfies a later `--fast`, `--changed` or `--base` run too, since each only
-drops checks. `--with-evals` and CI (`GITHUB_ACTIONS` or `CI` set) never use it.
+drops checks. `--with-evals`, `--only`, `--except` and CI (`GITHUB_ACTIONS` or
+`CI` set) never use it.
 `--no-cache` or `CHECK_NO_CACHE=1` forces a run, and a forced green run
 still refreshes the record.
 

@@ -24,7 +24,8 @@
 #   --except <check>  run everything but this one check, named as the replay
 #                 prints it (e.g. scripts/test-foo.sh). NOT the full gate.
 #   --only <check>    run this one check and nothing else: the other half of
-#                 --except. Both fail when no check has that name, and both
+#                 --except. Both fail when no check has that name (on a
+#                 dev_docs-only diff, only when no such file exists), and both
 #                 tell CI which check they left out or ran (see "Two halves").
 #   --no-cache    run even when the tree is unchanged since the last green
 #                 full run (see "Skipping an unchanged tree" below). Setting
@@ -134,9 +135,10 @@ fi
 # uv, are not fingerprinted (dev_docs/gate-performance.md says what to do). A full green
 # run covers --fast, --changed and --base too, since each only drops checks from it.
 # --with-evals always runs: evals call a model, and nothing here fingerprints
-# that. --only and --except always run too, so a wrong name still fails. CI never uses the cache, so every PR still gets a full run. The record
-# lives in this worktree's own git dir (--absolute-git-dir, not the common
-# dir), because worktrees share the common dir but not the tree.
+# that. --only and --except always run too, so a wrong name still fails. CI
+# never uses the cache, so every PR still gets a full run. The record lives in
+# this worktree's own git dir (--absolute-git-dir, not the common dir), because
+# worktrees share the common dir but not the tree.
 cache_key=""
 cache_record=""
 # --no-cache skips only the lookup: a forced green run still refreshes the record.
@@ -419,7 +421,8 @@ fi
 
 # A name that matched nothing is wrong (a renamed harness), so fail before CI can
 # read either half as covering it. The exception is a script that a dev_docs-only
-# diff skipped: it exists, and both halves report `docs-only`.
+# diff skipped. Only its existence is checked, because nothing would run in
+# either half, and changing the name CI passes is never a dev_docs-only diff.
 if [[ -n "$only" && "${#checks[@]}" == 0 ]] || [[ -n "$except" && -z "$left_out" ]]; then
   if [[ "$docs_only" != 1 || ! -f "$only$except" ]]; then
     echo "no check is named $only$except" >&2

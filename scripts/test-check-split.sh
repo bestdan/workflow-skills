@@ -50,7 +50,7 @@ gate() {
   label="check.sh $* (docs_only=$docs)"
   : >"$tmp/report"
   env PATH="$tmp/bin:$PATH" GITHUB_ACTIONS="$ci" CI="$ci" GITHUB_OUTPUT="$tmp/report" \
-    STUB_DOCS_ONLY="$docs" bash "$tmp/scripts/check.sh" "$@" >"$tmp/out" 2>&1
+    CHECK_NO_CACHE="" STUB_DOCS_ONLY="$docs" bash "$tmp/scripts/check.sh" "$@" >"$tmp/out" 2>&1
   rc=$?
   if [ "$rc" = "$want" ]; then ok "$label: rc $rc"; else bad "$label: rc $rc, want $want"; fi
 }
