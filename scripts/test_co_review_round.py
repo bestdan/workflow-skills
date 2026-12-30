@@ -3594,11 +3594,6 @@ class PostTests(PostCase):
 class ElsewherePostTests(PostCase):
     """A --post round started where the PR's repository is not checked out."""
 
-    absent: "tuple[str, ...]" = ()
-
-    def collect(self, result, *argv, **options):
-        return super().collect(result, *argv, *self.absent, **options)
-
     def finish(self):
         self.graded()
         self.assertNotIn("files", self.prepared)
@@ -3621,7 +3616,6 @@ class ElsewherePostTests(PostCase):
         self.config = self.repo / "dev_docs/co-review/.co-review.yml"
         self.config.parent.mkdir(parents=True)
         # Nothing there names the reviewers, so the round takes the defaults.
-        self.absent = ("--failed", "copilot=absent")
         self.finish()
 
 

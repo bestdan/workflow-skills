@@ -1,6 +1,6 @@
 # co-review reviewer — `grok` (xAI Grok Build CLI)
 
-`grok` is a built-in default reviewer. It is xAI's official terminal coding agent ([`xai-org/grok-build`](https://github.com/xai-org/grok-build), Apache-2.0), pinned here to **`grok-4.6`** — so its voice is xAI's, distinct from Claude (the main agent), OpenAI (`codex`), Gemini (`agy`), GitHub-routed (`copilot`), and open-weight DeepSeek (`crush`). It is the sixth vendor lineage in the pool, which is the whole reason it earns a slot.
+`grok` is a built-in reviewer that runs when listed in `local_reviewers`. It is xAI's official terminal coding agent ([`xai-org/grok-build`](https://github.com/xai-org/grok-build), Apache-2.0), pinned here to **`grok-4.6`** — so its voice is xAI's, distinct from Claude (the main agent), OpenAI (`codex`), Gemini (`agy`), GitHub-routed (`copilot`), and open-weight DeepSeek (`crush`). It adds a distinct vendor to the reviewer pool.
 
 Its dispatch line is rendered by `scripts/coreview-dispatch.py command grok`, which `launch` runs; this file says why that line has the shape it has, including its gates.
 

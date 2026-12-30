@@ -40,9 +40,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 BUILTINS = ("codex", "agy", "copilot", "crush", "grok", "book")
-# The default list an absent config falls back to. `book` is a bundled
-# subagent, not an agent the setup prompt offers, so it is configured only.
-DEFAULT_AGENTS = ("codex", "agy", "copilot", "crush", "grok")
+# Unattended fallback when no reviewer list is configured. Copilot, Crush,
+# Grok, and the bundled book subagent are available through explicit
+# configuration. Grok's CLI has a record of uploading repo contents, so running
+# it is a per-repo choice.
+DEFAULT_AGENTS = ("codex", "agy")
 CHEAP_SINGLE = ("codex", "agy")
 # A custom reviewer's name becomes its capture paths (<name>.<run_id>.time and
 # .out), so it must be the same safe file-name token coreview-input-lock.py

@@ -174,11 +174,26 @@ class Config(unittest.TestCase):
             rc, r = run(argv, non_interactive=caller)
             self.assertEqual(rc, 0)
             self.assertEqual(r["config"], "absent")
-            self.assertEqual(names(r), list(ca.DEFAULT_AGENTS))
+            self.assertEqual(names(r), ["codex", "agy"])
 
     def test_file_without_the_key_is_absent(self) -> None:
         _, r = run(["--non-interactive"], config="complexity:\n  medium_at: 5\n")
         self.assertEqual(r["config"], "absent")
+        self.assertEqual(names(r), ["codex", "agy"])
+
+    def test_configured_non_default_reviewers_run_unattended(self) -> None:
+        rc, r = run(
+            ["--non-interactive"], config="local_reviewers: [copilot, crush, grok]\n"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(r["config"], "entries")
+        self.assertEqual(
+            r["reviewers"],
+            [
+                {"name": name, "kind": "builtin"}
+                for name in ("copilot", "crush", "grok")
+            ],
+        )
 
     def test_empty_list_runs_claude_only_without_asking(self) -> None:
         for ni in (False, True):
