@@ -2827,6 +2827,8 @@ def select_hosted(
     ):
         if not runs_itself(run_id, state, plan):
             settle_for_pin(plan, missed["codex"])
+            # A question about the replacement must not lose this.
+            save_launch(run_id, plan)
             return select_hosted(run_id, state, plan, routed)
         rest = [r for r in routed if r["name"] != "codex"]
         found = {"selected": [], "skipped": []}
@@ -3018,6 +3020,7 @@ def hosted_entry(
     if choice.get("cli_only"):
         # The answer changed since runs_itself(), and the review is now the host's.
         settle_for_pin(plan, "codex's own command line stopped being usable")
+        save_launch(run_id, plan)
         (codex,) = [r for r in state["args"]["reviewers"] if r["name"] == name]
         found = select_hosted(run_id, state, plan, [codex])
         if found["selected"]:
@@ -3075,6 +3078,10 @@ def record_plan(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> Non
             continue
         extra = ["--replace"] if name in plan["recorded"] else []
         if entry.get("route"):
+            if name == "codex" and plan["facts"].get("diff_only") and "input" in plan:
+                # Its refused line saved the route `cli`, which the recorder holds it to.
+                # Rendering for the host moves that, unless codex has started.
+                render(run_id, plan, name, entry["route"], None)
             extra += [f"--route={entry['route']}"]
             extra += [f"--requested-model={entry['requested_model']}"]
         save(

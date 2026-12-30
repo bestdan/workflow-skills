@@ -1135,6 +1135,16 @@ class CodexModelTests(LaunchCase):
         self.assertEqual((entry["how"], entry["model"]), ("host", self.PIN))
         self.assertIn(f"{self.STRONG} not used", "\n".join(reply["warnings"]))
 
+        # With no model for it on the host either, the round still ends, with a skip.
+        neither = self.catalog("neither.json", codex=("gpt-6.2-sol",))
+        for flags, answer in ((["--non-interactive"], "ok"), ([], "ask")):
+            with self.subTest(flags=flags):
+                self.start(["codex", "agy"], *flags)
+                self.launch("ok", *argv, neither)
+                self.launch(answer, "--diff-only", "codex")
+                found, skips = self.launches(*([] if flags else ["--decline", "codex"]))
+                self.assertEqual((list(found), list(skips)), (["agy"], ["codex"]))
+
         # A command line that cannot run it leaves the host its ordinary choice.
         self.serve(self.PIN)
         self.start(["codex"])
@@ -1180,6 +1190,16 @@ class CodexModelTests(LaunchCase):
         entry, reply = self.codex_of("--approve", f"codex={other}")
         self.assertEqual(entry["model"], other)
         self.assertTrue(reply["codex_model"].startswith(f"{other}, long-horizon"))
+
+    def test_an_approved_replacement_stands_in_for_the_pin(self):
+        other = "gpt-6.2-sol"
+        host = {"instance": "h", "runnable": True, "models": [other]}
+        self.start(["codex"])
+        argv = ("--route", "editor", "--task-label", "architecture", "--catalog")
+        self.launch("ask", *argv, self.file("host.json", host))
+        entry, reply = self.codex_of("--approve", f"codex={other}")
+        self.assertEqual((entry["model"], entry["requested_model"]), (other, self.PIN))
+        self.assertIn(f"{self.STRONG} not used", "\n".join(reply["warnings"]))
 
     def test_a_custom_command_named_codex_gets_no_model(self):
         self.start([{"name": "codex", "command": "cat"}], "--allow-command", "cat")

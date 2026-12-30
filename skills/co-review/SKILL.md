@@ -183,7 +183,7 @@ label is the only signal of how hard each finding is meant to land.
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" launch --run <run_id> --route <cli, or the host's route> [--catalog <the host's listing, saved to a file>]
    ```
 
-   [Routes](references/routes.md) says which route is yours. As in step 2, do what `next` says until `result` is `ok`: `launch` keeps each answer, so a rerun adds only the new one. A `stop` has already aborted the round. `ok` returns `launches`, `skipped`, `warnings`, `conventions`, `complexity`, `codex_model` and `omitted` (the evidence record's `generated_omitted`). Put each skip with its reason, `codex_model`, each warning, any `note`, and any `conventions` status other than `attached` on the summary's reviewer line.
+   [Routes](references/routes.md) says which route is yours. As in step 2, do what `next` says until `result` is `ok`: `launch` keeps each answer, so a rerun adds only the new. A `stop` has aborted the round. `ok` returns `launches`, `skipped`, `warnings`, `conventions`, `complexity`, `codex_model` and `omitted` (the evidence record's `generated_omitted`). Put each skip with its reason, `codex_model` (or `record`'s), each warning, any `note`, and any `conventions` status but `attached` on the summary's reviewer line.
 
 5. **Start every launch in parallel**, after reading its [playbook](reviewers/). First run every `stamp_first` line, all in one Bash call. Then, by `how`:
    - `cli`: run `command` **as printed**, in one Bash call, unsandboxed and with `run_in_background: true`. An edited line matches no approval rule.

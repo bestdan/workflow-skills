@@ -22,8 +22,9 @@ make it `verification-sensitive`. Never ask the user to settle a label. Then giv
   - `money`: code that moves or charges money. Computing or showing an amount is not enough.
   - `data`: a migration, or deleting or overwriting data that cannot be rebuilt
 
-`launch` answers with `codex_model`, the model and the reason. Copy it to the summary's
-reviewer line. The first choice stands for the round: a relaunch keeps it.
+`launch` and `record` answer with `codex_model`, the model and the reason. Copy `record`'s
+to the summary's reviewer line: it names the model that ran. Neither has one when somebody
+named the model or codex was skipped. The first choice stands for the round: a relaunch keeps it.
 
 ## What `launch` does with it
 
@@ -39,9 +40,9 @@ reviewer line. The first choice stands for the round: a relaunch keeps it.
   line, settings that approve Terra's command but not Astra's. Astra is then not offered
   as a replacement either. In a repo with [codex repo access](routes.md#codex-with-repo-access)
   codex runs from its own command line, so what the host offers does not matter there when
-  that command line can run Astra. Terra keeps its own one retry: if the host refuses it too, an
-  attended round may offer you another model to approve. A review that started on Astra
-  and failed is a failed review: it is not run again on Terra.
+  that command line can run Astra. Terra keeps its own one retry: if the host refuses it
+  too, an attended round may offer you another model to approve. A review that started on
+  Astra and failed is a failed review: it is not run again on Terra.
 
 ## Effort
 
