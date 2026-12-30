@@ -2512,24 +2512,49 @@ def settle_for_pin(plan: Dict[str, Any], why: str) -> None:
     chosen.update(instead_of=chosen["model"], because=why, model=codex_model.PIN)
 
 
-def why_model(chosen: Dict[str, Any]) -> str:
-    return str(chosen["reason"]) + (
-        f" ({chosen['instead_of']} not used: {chosen['because']})"
-        if "because" in chosen
-        else ""
-    )
+def why_model(chosen: Dict[str, Any], ran: Optional[str] = None) -> str:
+    """The reason for the choice, and each model that gave way. `ran` is the model that
+    reviewed: an approved replacement or a wrapper can put another in its place."""
+    why = str(chosen["reason"])
+    if "because" in chosen:
+        why += f" ({chosen['instead_of']} not used: {chosen['because']})"
+    if ran and ran != chosen["model"]:
+        why += f" ({chosen['model']} not used: replaced)"
+    return why
 
 
-def said_model(plan: Dict[str, Any]) -> str:
-    return f"{plan['codex_model']['model']}, {why_model(plan['codex_model'])}"
+def said_model(plan: Dict[str, Any], ran: Optional[str] = None) -> str:
+    chosen = plan["codex_model"]
+    return f"{ran or chosen['model']}, {why_model(chosen, ran)}"
 
 
-def model_line(plan: Dict[str, Any]) -> Dict[str, str]:
+def model_line(plan: Dict[str, Any], ran: Optional[str] = None) -> Dict[str, str]:
     """`codex_model` for an answer, when codex was launched on a chosen model."""
-    skip = plan["entries"].get("codex", {}).get("how", "skipped") == "skipped"
-    return (
-        {} if skip or not plan.get("codex_model") else {"codex_model": said_model(plan)}
-    )
+    entry = plan["entries"].get("codex", {})
+    if entry.get("how", "skipped") == "skipped" or not plan.get("codex_model"):
+        return {}
+    return {"codex_model": said_model(plan, ran or entry.get("model"))}
+
+
+def effort_in(options: Dict[str, Any]) -> Optional[str]:
+    """The effort among the options T3 will launch with, when it lists one."""
+    found = [str(v).lower() for k, v in options.items() if "effort" in k.lower()]
+    return found[0] if found else None
+
+
+def effort_warnings(plan: Dict[str, Any]) -> List[str]:
+    """Say so when T3 runs a model that somebody named below its own effort. One the
+    driver chose has gone to PIN instead."""
+    entry = plan["entries"].get("codex", {})
+    wanted = codex_model.EFFORT.get(entry.get("model", ""))
+    if entry.get("how") != "host" or entry.get("route") != "t3" or not wanted:
+        return []
+    effort = effort_in(entry.get("options", {}))
+    if effort == wanted:
+        return []
+    if not effort:
+        return [f"codex: {entry['model']}'s effort is unverified: T3 lists none for it"]
+    return [f"codex: {entry['model']} runs at {effort} effort: T3 offers no {wanted}"]
 
 
 def model_warnings(plan: Dict[str, Any]) -> List[str]:
@@ -2784,8 +2809,8 @@ def select_hosted(
     if facts["route"] == "t3" and wants_strong(plan):
         effort = codex_model.EFFORT[codex_model.STRONG]
         for found in selection["selected"]:
-            levels = [str(v).lower() for v in found.get("options", {}).values()]
-            if found["reviewer"] == "codex" and effort not in levels:
+            offered = effort_in(found.get("options", {}))
+            if found["reviewer"] == "codex" and offered != effort:
                 missed["codex"] = f"the host does not offer it at {effort} effort"
     if (
         wants_strong(plan)
@@ -3122,7 +3147,11 @@ def answer_launch(run_id: str, state: Dict[str, Any], plan: Dict[str, Any]) -> N
         **({} if mode_of(state) == "local" else {"bot": BOT}),
         **{k: built[k] for k in ("input", "omitted", "conventions") if k in built},
         complexity=plan["report"]["complexity"],
-        warnings=[*plan["report"]["warnings"], *model_warnings(plan)],
+        warnings=[
+            *plan["report"]["warnings"],
+            *model_warnings(plan),
+            *effort_warnings(plan),
+        ],
         **model_line(plan),
         collect=collect_line(
             *(run_id, "--findings", "FILE", "--started", "EPOCH", "--ended", "EPOCH"),
@@ -3454,7 +3483,9 @@ def record_row(
         argv.append(f"--requested-model={entry['requested_model']}")
     chosen = plan.get("codex_model") if entry["reviewer"] == "codex" else None
     if chosen:
-        argv.append(f"--model-reason={why_model(chosen)}")
+        argv.append(
+            f"--model-reason={why_model(chosen, row.get('model') or entry.get('model'))}"
+        )
         if plan["facts"].get("profile", {}).get("task_label"):
             argv.append(f"--task-label={plan['facts']['profile']['task_label']}")
     # The recorder knows codex's route when it ran from the command line.
@@ -3971,7 +4002,10 @@ def recorded(
         summary=round_summary(run_id),
         tree=kept["tree"],
         coverage=state["phases"]["collect"]["answer"]["coverage"],
-        **model_line(state["launch"]),
+        **model_line(
+            state["launch"],
+            state["collect"]["results"].get("codex", {}).get("model"),
+        ),
         written=kept["done"],
         fix_check=command("fix-check", "--run", run_id, "--decisions", "FILE"),
         # The phase that takes the round's last decisions, where there is one.

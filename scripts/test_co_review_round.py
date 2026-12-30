@@ -1108,6 +1108,22 @@ class CodexModelTests(LaunchCase):
                 self.assertEqual(entry["model"], self.PIN)
                 self.assertIn("at high effort", "\n".join(reply["warnings"]))
 
+    def test_a_named_model_runs_at_the_effort_the_host_has_and_a_warning_says_so(self):
+        argv = ("--route", "t3", "--pin", f"codex={self.STRONG}", "--catalog")
+        for efforts, said in (
+            (("low", "medium"), "runs at medium effort"),
+            ((), "effort is unverified"),
+            (("medium", "high"), None),
+        ):
+            with self.subTest(efforts=efforts):
+                self.start(["codex"])
+                listing = self.catalog(codex=self.BOTH, efforts=efforts)
+                entry, reply = self.codex_of(*argv, listing)
+                self.assertEqual(entry["model"], self.STRONG)
+                warnings = "\n".join(reply["warnings"])
+                self.assertIn(said or "", warnings)
+                self.assertEqual("effort" in warnings, bool(said))
+
     def test_a_refused_model_is_not_offered_again(self):
         self.start(["codex"])
         argv = ("--route", "t3", "--task-label", "long-horizon", "--catalog")
@@ -1117,6 +1133,9 @@ class CodexModelTests(LaunchCase):
         reply = self.launch("ask", "--rejected", "codex", "--catalog", listing)
         self.assertIn(other, json.dumps(reply))
         self.assertNotIn(self.STRONG, json.dumps(reply["eligible"]))
+        entry, reply = self.codex_of("--approve", f"codex={other}")
+        self.assertEqual(entry["model"], other)
+        self.assertTrue(reply["codex_model"].startswith(f"{other}, long-horizon"))
 
     def test_a_custom_command_named_codex_gets_no_model(self):
         self.start([{"name": "codex", "command": "cat"}], "--allow-command", "cat")
@@ -1792,6 +1811,16 @@ class RecordCase(CollectCase):
 
 class RecordTests(RecordCase):
     """`record`, from the reconciler's reply to the ledger, the stamp and the status."""
+
+    def test_the_model_that_ran_is_the_one_reported(self):
+        self.begin(["codex"])
+        self.ran("codex", "- c.py:1: x\nREVIEW_COMPLETE: FINDINGS")
+        argv = ("--finished", "codex", "--actual-model", "codex=gpt-other")
+        prompt = self.collect("ok", *argv)["reconciler"]["prompt"]
+        self.transcript(prompt, self.verdicts("high", "wrong"))
+        said = "no profile, small by size (gpt-6.1-terra not used: replaced)"
+        self.assertEqual(self.record("ok")["codex_model"], f"gpt-other, {said}")
+        self.assertEqual(self.rows()["codex"]["model_reason"], said)
 
     def test_one_command_goes_from_verdicts_to_the_status(self):
         self.begin_record()

@@ -30,21 +30,25 @@ reviewer line. The first choice stands for the round: a relaunch keeps it.
 
 - **No profile:** the [size band](complexity.md) chooses: `large` and `very-large` get
   Astra. A warning says so.
-- **`--reviewer-set cheap-single`:** always Terra.
+- **`--reviewer-set cheap-single`:** Terra, whatever the profile or size. A model named
+  with `--reviewer-model` still applies when the host does not serve Terra.
 - **A model somebody named for codex** (`model:` in the config, `--reviewer-model codex=…`
   or `--pin codex=…`) turns the choice off. Each of those means what it did before.
 - **Astra cannot run:** codex reviews with Terra, and a warning says why. That covers a
   host or an account that does not serve Astra, a T3 catalog that does not offer it at
   high effort, a codex too old for `--effort`, and, for a Claude lead's diff-only command
   line, settings that approve Terra's command but not Astra's. Astra is then not offered
-  as a replacement either. A review that started on Astra and failed is a failed review:
-  it is not run again on Terra.
+  as a replacement either. Terra keeps its own one retry: if the host refuses it too, an
+  attended round may offer you another model to approve. A review that started on Astra
+  and failed is a failed review: it is not run again on Terra.
 
 ## Effort
 
-Astra always reviews at high effort, whatever your codex config says: the command line
+Astra reviews at high effort, whatever your codex config says: the command line
 carries `--effort high`, a T3 launch carries it in `options`, and a child of a Codex lead
-in `reasoning_effort`. Below high it scores under Sol for more money
+in `reasoning_effort`. The one exception is an Astra that somebody named, on a T3 that does
+not offer it at high: it runs at the nearest lower effort, or at an unverified one when T3
+lists none, and a warning says which. Below high it scores under Sol for more money
 ([matrix](../../select-coder/matrix.md)). Terra's effort is unchanged
 ([codex.md](../reviewers/codex.md#effort-and-availability)). The command uses `--effort`
 because codex-cli 0.180.0 calls `-c model_reasoning_effort` deprecated. `--model
