@@ -2,10 +2,12 @@
 # Canonical deterministic quality gate for the workflow-skills plugin.
 #
 # CI (.github/workflows/ci.yml) runs this exact script, and the `justfile`
-# `check` target wraps it, so local and CI checks can never drift. Runs every
-# check even if an earlier one fails, then exits non-zero if any failed.
+# `check` target wraps it, so local and CI checks can never drift. CI runs it
+# twice, on two runners: once with --except and once with --only (below). Runs
+# every check even if an earlier one fails, then exits non-zero if any failed.
 #
-# Usage: scripts/check.sh [--with-evals] [--fast] [--changed] [--base <ref>] [--no-cache]
+# Usage: scripts/check.sh [--with-evals] [--fast] [--changed] [--base <ref>]
+#                         [--only <check> | --except <check>] [--no-cache]
 #   --with-evals  also run the behavioral skill-triggering harness
 #                 (scripts/eval.sh; needs ANTHROPIC_API_KEY)
 #   --fast        edit-loop mode: skip the two long suites. NOT the gate — see
@@ -19,6 +21,12 @@
 #                 says the diff is dev_docs-only, skip the shell/bats suites
 #                 (see docs_skips below) instead of the --fast list. Anything
 #                 other than an exact docs-only verdict runs the full gate.
+#   --except <check>  run everything but this one check, named as the replay
+#                 prints it (e.g. scripts/test-foo.sh). NOT the full gate.
+#   --only <check>    run this one check and nothing else: the other half of
+#                 --except. Both fail when no check has that name (on a
+#                 dev_docs-only diff, only when no such file exists), and both
+#                 tell CI which check they left out or ran (see "Two halves").
 #   --no-cache    run even when the tree is unchanged since the last green
 #                 full run (see "Skipping an unchanged tree" below). Setting
 #                 CHECK_NO_CACHE=1 does the same.
@@ -65,6 +73,8 @@ with_evals=0
 fast=0
 changed=0
 base_ref=""
+only=""
+except=""
 no_cache=""
 [[ "${CHECK_NO_CACHE:-}" == 1 ]] && no_cache=1
 while [[ $# -gt 0 ]]; do
@@ -81,6 +91,14 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --base=*) base_ref="${1#--base=}" ;;
+    --only | --except)
+      if [[ -z "${2:-}" ]]; then
+        echo "$1 requires a value" >&2
+        exit 2
+      fi
+      if [[ "$1" == --only ]]; then only="$2"; else except="$2"; fi
+      shift
+      ;;
     --no-cache) no_cache=1 ;;
     *)
       echo "unknown argument: $1" >&2
@@ -103,6 +121,13 @@ if [[ "$changed" == 1 && ("$fast" == 1 || "$with_evals" == 1 || -n "$base_ref") 
   echo "--changed cannot be combined with --fast, --base or --with-evals" >&2
   exit 2
 fi
+# --only and --except are halves of one full run, so nothing else may narrow
+# or widen either half. --base may: both halves then narrow alike.
+if [[ -n "$only$except" ]] \
+  && [[ (-n "$only" && -n "$except") || "$fast$changed$with_evals" != 000 ]]; then
+  echo "--only and --except cannot be combined with each other, --fast, --changed or --with-evals" >&2
+  exit 2
+fi
 
 # Skipping an unchanged tree. After a green full run, scripts/check-cache.py
 # stores a fingerprint of the tree and the outside inputs it lists; when this
@@ -110,9 +135,10 @@ fi
 # uv, are not fingerprinted (dev_docs/gate-performance.md says what to do). A full green
 # run covers --fast, --changed and --base too, since each only drops checks from it.
 # --with-evals always runs: evals call a model, and nothing here fingerprints
-# that. CI never uses the cache, so every PR still gets a full run. The record
-# lives in this worktree's own git dir (--absolute-git-dir, not the common
-# dir), because worktrees share the common dir but not the tree.
+# that. --only and --except always run too, so a wrong name still fails. CI
+# never uses the cache, so every PR still gets a full run. The record lives in
+# this worktree's own git dir (--absolute-git-dir, not the common dir), because
+# worktrees share the common dir but not the tree.
 cache_key=""
 cache_record=""
 # --no-cache skips only the lookup: a forced green run still refreshes the record.
@@ -120,7 +146,7 @@ if [[ -z "${GITHUB_ACTIONS:-}" && -z "${CI:-}" && "$with_evals" == 0 ]] \
   && cache_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" \
   && cache_key="$(python3 scripts/check-cache.py key)"; then
   cache_record="$cache_dir/check-green.json"
-  if [[ -z "$no_cache" ]]; then
+  if [[ -z "$no_cache$only$except" ]]; then
     python3 scripts/check-cache.py lookup "$cache_record" "$cache_key" && exit 0
   fi
 fi
@@ -216,6 +242,20 @@ is_selected() {
   return 1
 }
 
+# Two halves. CI runs the gate's slowest check on a runner of its own: one job
+# passes --except <check>, another --only <check>. Each half writes the check it
+# left out or ran to $GITHUB_OUTPUT, but only when green, and
+# scripts/ci-gate-verdict.sh fails unless the two match, so a check that ran in
+# neither job fails CI. On a dev_docs-only diff both halves say `docs-only`.
+if [[ -n "$except" ]]; then
+  echo "→ --except: leaving out $except — this is NOT the full gate"
+elif [[ -n "$only" ]]; then
+  echo "→ --only: running $only and nothing else — this is NOT the full gate"
+fi
+report_half() {
+  [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "$1=$2" >>"$GITHUB_OUTPUT"
+}
+
 if [[ "$fast" == 1 && "$docs_only" != 1 ]]; then
   echo "→ --fast: skipping the long suites — this is NOT the full gate"
   for skipped in "${fast_skips[@]}"; do
@@ -232,7 +272,8 @@ fi
 # `git worktree add` flow (which does not populate submodules). Hoisting it
 # here leaves both child calls on the bats_ready() fast path, and is what makes
 # the "writes nothing into the repo" claim below true.
-scripts/ensure-bats.sh || exit 2
+# --only skips it: the one check it runs has nobody to collide with.
+[[ -n "$only" ]] || scripts/ensure-bats.sh || exit 2
 
 # Every check below is independent — each builds its own fixtures under its own
 # mktemp dir and none writes into the repo — so they run CONCURRENTLY and the
@@ -280,7 +321,13 @@ trap 'report_unfinished; kill_checks; rm -rf "$tmp"; exit 130' INT TERM
 gate_start=$SECONDS
 checks=()
 pids=()
+left_out=""
 run() {
+  [[ -n "$only" && "$*" != "$only" ]] && return
+  if [[ -n "$except" && "$*" == "$except" ]]; then
+    left_out="$except"
+    return
+  fi
   local i="${#checks[@]}"
   checks+=("$*")
   (
@@ -372,6 +419,24 @@ if [[ "$with_evals" == 1 ]]; then
   fi
 fi
 
+# A name that matched nothing is wrong (a renamed harness), so fail before CI can
+# read either half as covering it. The exception is a script that a dev_docs-only
+# diff skipped. Only its existence is checked, because nothing would run in
+# either half, and changing the name CI passes is never a dev_docs-only diff.
+if [[ -n "$only" && "${#checks[@]}" == 0 ]] || [[ -n "$except" && -z "$left_out" ]]; then
+  if [[ "$docs_only" != 1 || ! -f "$only$except" ]]; then
+    echo "no check is named $only$except" >&2
+    kill_checks
+    exit 2
+  fi
+  if [[ -n "$only" ]]; then
+    report_half ran docs-only
+    echo "check.sh: OK (dev_docs-only — $only skipped)"
+    exit 0
+  fi
+  left_out=docs-only
+fi
+
 fail=0
 failed=""
 for i in "${!checks[@]}"; do
@@ -397,6 +462,10 @@ elif [[ "$changed" == 1 ]]; then
   timing_mode=changed budget=120
 elif [[ "$fast" == 1 ]]; then
   timing_mode=fast budget=180
+elif [[ -n "$only" ]]; then
+  timing_mode=only budget=300
+elif [[ -n "$except" ]]; then
+  timing_mode=except budget=300
 else
   timing_mode=full budget=300
 fi
@@ -420,6 +489,8 @@ if [[ "$fail" != 0 ]]; then
   echo "check.sh: FAIL ($failed)" >&2
   exit 1
 fi
+[[ -z "$only" ]] || report_half ran "$only"
+[[ -z "$except" ]] || report_half left_out "$left_out"
 if [[ "$docs_only" == 1 ]]; then
   # Repeated at the end, not just the top: a --base run still prints a
   # screenful of per-check output, and the caveat is worthless if it
@@ -445,6 +516,11 @@ if [[ "$changed" == 1 ]]; then
   # Repeated at the end for the same reason as --fast's caveat above.
   echo "check.sh: OK (--changed — ${#selected[@]} selected test unit(s); NOT the full gate)"
   echo "  run \`just check\` before pushing"
+  exit 0
+fi
+if [[ -n "$only$except" ]]; then
+  # Repeated at the end for the same reason as --fast's caveat above.
+  echo "check.sh: OK (${only:+only $only}${except:+everything but $except}; NOT the full gate)"
   exit 0
 fi
 # Only a full run stores the fingerprint; store re-checks it, so an edit made

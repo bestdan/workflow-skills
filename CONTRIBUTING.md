@@ -77,9 +77,10 @@ selection works and what it was measured against is in
 `scripts/check.sh --base <ref>` classifies `<ref>..HEAD` with
 `scripts/ci-docs-only.sh` and, only when the diff is confined to `dev_docs/`,
 skips the shell/bats suites outright (a different, broader skip than
-`--fast`'s). CI's `quality` job passes `--base HEAD^1` on every pull request
-for exactly this; a push to `main` runs `scripts/check.sh` with no flags, the
-full gate, as the backstop.
+`--fast`'s). CI passes `--base HEAD^1` on every pull request for exactly this;
+a push to `main` does not, so it runs the full gate as the backstop. CI also
+[splits the gate over two runners](dev_docs/gate-performance.md#two-runners-in-ci)
+with `--except` and `--only`.
 Why those particular things are slow, and what it would take to make `just check`
 itself faster, is in [`dev_docs/gate-performance.md`](dev_docs/gate-performance.md)
 — read it before adding concurrency anywhere in the gate.

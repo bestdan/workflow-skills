@@ -1,12 +1,16 @@
 name: CI
 
-# Deterministic quality gate. The `quality` job runs the exact same
-# entrypoint (scripts/check.sh) that contributors run locally via `just check`,
-# so CI and local can never drift. Behavioral evals are NOT here — they are
-# opt-in and live in evals.yml (manual workflow_dispatch). On a pull_request,
-# `quality` also passes --base HEAD^1 so check.sh itself can skip the slow
-# shell/bats suites on a dev_docs-only PR (see check.sh's own comment); a push
-# to main always runs the full gate, unnarrowed, as the backstop.
+# Deterministic quality gate. The `quality` and `split-harness` jobs run the
+# exact same entrypoint (scripts/check.sh) that contributors run locally via
+# `just check`, so CI and local can never drift. Between them they are one full
+# run: `quality` leaves out the gate's slowest check, `split-harness` runs only
+# that one, and `verdict` holds the required check name, "Deterministic gate",
+# passing only when both did (dev_docs/gate-performance.md, "Two runners in CI").
+# Behavioral evals are NOT here — they are opt-in and live in evals.yml (manual
+# workflow_dispatch). On a pull_request, both halves also pass --base HEAD^1 so
+# check.sh itself can skip the slow shell/bats suites on a dev_docs-only PR (see
+# check.sh's own comment); a push to main always runs the full gate, unnarrowed,
+# as the backstop.
 #
 # The `macos` job is deliberately NOT that entrypoint — see its own comment for
 # why running check.sh twice would buy nothing. It is a second HOST, not a
@@ -29,9 +33,14 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The one check that runs on its own runner. Named once, so the job that
+  # leaves it out and the job that runs it cannot disagree.
+  SPLIT_HARNESS: scripts/test-co-review-round.sh
+
 jobs:
   quality:
-    name: Deterministic gate
+    name: Gate, all but the split harness
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # A normal run is 2-3 minutes. Without a limit, a hung check holds the job
@@ -39,6 +48,8 @@ jobs:
     # check still running; see the `exec` in the gate step for why it gets
     # the signal.
     timeout-minutes: 15
+    outputs:
+      left_out: ${{ steps.gate.outputs.left_out }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -102,6 +113,10 @@ jobs:
       # and drop the CLI from this gate — validate.py already covers version-sync
       # and manifest cross-consistency.
       - name: Deterministic quality gate
+        id: gate
+        # --except leaves out the harness `split-harness` runs, says so in the
+        # log, and sets left_out for `verdict`.
+        #
         # A pull_request runs --base HEAD^1 so check.sh can skip the slow
         # shell/bats suites when the PR's diff is confined to dev_docs/ (the
         # fetch-depth: 2 above is what makes HEAD^1 the base tip). A push to
@@ -119,10 +134,59 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            exec bash scripts/check.sh --base HEAD^1
+            exec bash scripts/check.sh --except "$SPLIT_HARNESS" --base HEAD^1
           else
-            exec bash scripts/check.sh
+            exec bash scripts/check.sh --except "$SPLIT_HARNESS"
           fi
+
+  # The gate's slowest check, on its own runner because it is bound by CPU.
+  # It needs only bash, git and python3, all preinstalled, so there are no
+  # install steps. On a dev_docs-only PR check.sh skips the harness itself and
+  # the job still succeeds, so `verdict` never has to excuse a skipped job.
+  split-harness:
+    name: Gate, split harness
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      ran: ${{ steps.harness.outputs.ran }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # For --base HEAD^1, as in `quality`.
+          fetch-depth: 2
+
+      - name: Split harness
+        id: harness
+        # `exec` and EVENT_NAME: see the gate step in `quality`.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            exec bash scripts/check.sh --only "$SPLIT_HARNESS" --base HEAD^1
+          else
+            exec bash scripts/check.sh --only "$SPLIT_HARNESS"
+          fi
+
+  # The required check. GitHub counts a skipped job as passed, and by default a
+  # job is skipped when one it needs fails, so this one runs `always()` and
+  # reads each result itself. On a draft it is skipped, like the jobs it needs.
+  verdict:
+    name: Deterministic gate
+    needs: [quality, split-harness]
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Both halves passed and cover the whole gate
+        env:
+          GATE_RESULT: ${{ needs.quality.result }}
+          LEFT_OUT: ${{ needs.quality.outputs.left_out }}
+          HARNESS_RESULT: ${{ needs.split-harness.result }}
+          RAN: ${{ needs.split-harness.outputs.ran }}
+        run: bash scripts/ci-gate-verdict.sh
 
   # Classifies a PR's diff so `macos` can skip one that scripts/test-shell.sh
   # cannot reach — the job's runtime is almost all that suite, and nothing it

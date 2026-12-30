@@ -27,6 +27,37 @@ narrowing is per-file, so **a branch that adds several long shell files pays
 their full lint cost on every `--fast` run**. That is the mechanism working,
 not a regression.
 
+## Two runners in CI
+
+CI splits one full run over two Linux runners, because its slowest check,
+`scripts/test-co-review-round.sh`, is bound by CPU and was slowing everything
+beside it. In `.github/workflows/ci.yml`:
+
+| Job                                    | Runs                                  |
+| -------------------------------------- | ------------------------------------- |
+| `Gate, all but the split harness`      | `check.sh --except "$SPLIT_HARNESS"`  |
+| `Gate, split harness`                  | `check.sh --only "$SPLIT_HARNESS"`    |
+| `Deterministic gate`, the required one | `scripts/ci-gate-verdict.sh`, on both |
+
+`just check` passes neither flag, so it still runs everything on one machine.
+
+What keeps a check from running in neither job:
+
+- `SPLIT_HARNESS` is set once in `ci.yml`, and `check.sh` fails either half
+  when no check has that name. On a `dev_docs`-only diff it checks only that the
+  file exists, since no such diff can change the name.
+- Each half reports what it left out or ran, only after a green run. The
+  verdict fails unless the two match and both jobs ended in `success`. It runs
+  `always()`, because GitHub counts a skipped required check as passed.
+- On a `dev_docs`-only PR both halves report `docs-only`, so the harness job
+  succeeds without running the harness rather than being skipped.
+
+To move a different check, change `SPLIT_HARNESS`; the harness job installs no
+tools, so a check that needs `uv`, `claude` or the `mise.toml` pins needs those
+steps too. Splitting off a second check would not shorten CI: the split harness
+and the macOS job now bound it
+([record](research/2026-12-30-two-runner-gate.md)).
+
 ## The orchestrator harness is several files
 
 `scripts/test-spawn-orchestrator.sh` is a driver. The assertions live in
@@ -241,7 +272,8 @@ The fingerprint, computed by `scripts/check-cache.py`, covers:
 Only a full run stores it, and only when the tree still matches at the end, so
 a file edited while the gate ran is not recorded as green. A green full run
 satisfies a later `--fast`, `--changed` or `--base` run too, since each only
-drops checks. `--with-evals` and CI (`GITHUB_ACTIONS` or `CI` set) never use it.
+drops checks. `--with-evals`, `--only`, `--except` and CI (`GITHUB_ACTIONS` or
+`CI` set) never use it.
 `--no-cache` or `CHECK_NO_CACHE=1` forces a run, and a forced green run
 still refreshes the record.
 
@@ -292,7 +324,8 @@ the gate; wall time is too noisy to gate on.
 
 - **Budget.** The gate's total exceeded the budget for its mode, set in
   `scripts/check.sh` beside `timing_mode=`: full 300s, `--fast` 180s,
-  `--changed` 120s, dev_docs-only 60s
+  `--changed` 120s, dev_docs-only 60s, and 300s for each of `--except` and
+  `--only`
   ([record](research/2026-11-12-bats-fan-out.md)). A fixed number catches slow
   creep that a rolling comparison absorbs. When it trips, the slowest list says
   where the time went. Raise a budget only with a measurement, recorded in a

@@ -33,15 +33,21 @@ sources — it is the Bats **runner and helper libraries** (`bats-core`,
 
 Draft PRs defer CI until marked ready: a draft's checks show as skipped, which
 means they have not run, not that they passed. New pushes supersede earlier runs
-on the same PR. Wait for CI on the latest revision before merging. GitHub does
-not enforce that wait, because `co-review` is the only required check on `main`.
+on the same PR. `main` requires `Deterministic gate`, `Host-sensitive suites
+(macOS)` and `co-review`, but GitHub counts a skipped check as passed, so wait
+for CI to run on the latest revision before merging.
 
-**CI runs two jobs on two hosts** (`.github/workflows/ci.yml`):
+**CI covers two hosts** (`.github/workflows/ci.yml`):
 
-| Job                             | Runner          | Entrypoint                                            |
-| ------------------------------- | --------------- | ----------------------------------------------------- |
-| `Deterministic gate`            | `ubuntu-latest` | `scripts/check.sh` — the whole gate                   |
-| `Host-sensitive suites (macOS)` | `macos-latest`  | `scripts/test-shell.sh`, `SO_TEST_REQUIRE_SEATBELT=1` |
+| Job                               | Runner          | Entrypoint                                                                    |
+| --------------------------------- | --------------- | ----------------------------------------------------------------------------- |
+| `Gate, all but the split harness` | `ubuntu-latest` | `scripts/check.sh --except <harness>`                                         |
+| `Gate, split harness`             | `ubuntu-latest` | `scripts/check.sh --only <harness>`                                           |
+| `Deterministic gate`              | `ubuntu-latest` | `scripts/ci-gate-verdict.sh`: both jobs above passed and cover the whole gate |
+| `Host-sensitive suites (macOS)`   | `macos-latest`  | `scripts/test-shell.sh`, `SO_TEST_REQUIRE_SEATBELT=1`                         |
+
+The first three are one full gate, split so the slowest harness has its own
+runner ([why, and what keeps the halves honest](gate-performance.md#two-runners-in-ci)).
 
 The macOS job is skipped on a PR whose diff `test-shell.sh` cannot reach: a
 `Classify changed files` job runs `scripts/ci-docs-only.sh` first, and only
@@ -51,11 +57,11 @@ when every changed file is on its allowlist (`dev_docs/` and the
 that list. The job always runs on a push to `main`, and on any ready PR the
 classifier cannot positively call shell-free.
 
-Both jobs carry `timeout-minutes`, so a hung check fails the run instead of
-holding it for GitHub's six-hour default. On SIGINT or SIGTERM, `check.sh`
-names every check still running and prints its output so far. The runner
-signals only the step's own process, not its children, so the gate step
-`exec`s `check.sh` to make it that process.
+Every job that runs tests carries `timeout-minutes`, so a hung check fails the
+run instead of holding it for GitHub's six-hour default. On SIGINT or SIGTERM,
+`check.sh` names every check still running and prints its output so far. The
+runner signals only the step's own process, not its children, so the gate steps
+`exec` `check.sh` to make it that process.
 
 The macOS job runs the host-dependent layer only — the Bats files and the
 orchestrator suite. Everything else in `check.sh` (dprint, `validate.py`,
