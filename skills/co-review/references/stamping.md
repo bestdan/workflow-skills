@@ -114,6 +114,9 @@ The other keys:
 - `post_release`: checks that need a release. The lander reports them separately.
 - `applied_behavioural`: needed only with a fix commit. The
   [behavioural fix count](status.md#carrying-a-pass-to-the-fix-commit).
+- `test_review_fixes`: needed only if the
+  [early test review](test-review.md#the-early-review) had findings in time. How many
+  of them the fix commit answers. Above 0, `recommendation` must be `another round`.
 
 A run that never reaches the end of step 12 leaves the step-8 stamp, which
 carries no record, so the lander reads "no evidence" and holds the PR. That is

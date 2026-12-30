@@ -4,6 +4,7 @@
 
 | Date       | Decision                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-30 | [Start the test review beside the code review, and finish it on the final commit](2026-12-30-start-the-test-review-beside-the-code-review.md)                      |
 | 2026-12-25 | [End the paired repo-access trial, give codex repo access, and check agy's cost first](2026-12-25-end-repo-access-trial-and-give-codex-access.md)                  |
 | 2026-12-13 | [Only a `(blocking)` finding left unfixed holds the lander](2026-12-13-only-blocking-findings-hold-the-lander.md)                                                  |
 | 2026-12-01 | [A raw key in the local config is the last rung, read by the helper and warned about, not refused](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)     |

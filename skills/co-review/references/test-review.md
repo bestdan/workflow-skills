@@ -4,47 +4,82 @@ A repository can ask co-review for a second review, of its tests alone, by an ag
 that did not write the change. Co-review does only what is the same everywhere. The
 repository owns the rules, the form of the result and the command that judges it.
 
-`close` looks for `.github/test-review.md` on the PR's base branch. With no such file
-it says `not applicable`, and the round is as it was. The file is never read from the
+`launch` and `close` look for `.github/test-review.md` on the PR's base branch. With no such
+file `close` says `not applicable`, and the round is as it was. The file is never read from the
 PR, or a change could rewrite the rules for its own review.
 
 ## When it runs
 
+It starts early, so that its findings can share the round's fix commit. Only a review
+of the final commit is posted.
+[Why](../../../dev_docs/decisions/2026-12-30-start-the-test-review-beside-the-code-review.md).
+
+- **Early, beside the code reviewers.** `launch` looks for the rules file, and offers
+  `test-review --early` if it is there. It reviews the commit that the round reviews. It
+  posts nothing, and is never a pass.
 - **Last, on the commit that the round leaves the PR at.** That is the fix commit if
   there is one. The PR guard checks the head and the base branch at each step and
   just before the comment. If either moved, the review is `not done`.
-- **Not while another round is recommended,** because that round can push again. Run
-  it then only if no other round will follow.
+- **Not last while another round is recommended,** because that round can push again,
+  and begins with an early review of its own. Run it then only if no other round will
+  follow.
 - **In default and `--github-actions` rounds,** attended or not. Never under
   `--local`, `--post` or a read-only review, and not when the user declined to publish.
 
 It never changes the round: the stamp, the evidence and the `co-review` status are
-already published.
+already published when the last one ends.
+
+### The early review
+
+**The round never waits for it.** Take its steps in the background. What it finds goes by
+when it arrives:
+
+| The early review ends        | What happens                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before the fix commit        | The author fixes its findings in that commit, and counts them in `test_review_fixes`. `close` then takes only `another round`, because nobody has reviewed that fix |
+| After it (`late`)            | The author reads the findings at once. Any that the new head still has go into a new commit and a new round, and a final review that is running stops               |
+| With nothing found           | The round goes on. This is not a pass                                                                                                                               |
+| Not at all, or with an error | The round goes on. The final commit gets a new review                                                                                                               |
+
+A judge that fails a draft only because a check is `pending` also ends as `findings`. If
+`output` then has nothing for the author to clear, the count is 0.
+
+Its findings skip the reconciler. The agent gave its proof, and the repository's own command
+has judged it.
+
+**If the commit does not change, the final review goes on from the early one.** It is not run
+twice. The same agent finishes its result with what the checks saved, or the result is
+posted as it is if it already had that. A new review starts instead if the round pushed a
+fix, or if the base branch has moved, because the rules and the judge can be others then.
 
 ## What happens
 
-`test-review --run <run_id>` gives one step at a time.
+`test-review --run <run_id>`, with `--early` for the early one, gives one step at a time.
 
 1. It makes four copies, none with a remote to push to: the old version, the new
    version, one of the new version for the judge to run in, and one of the base branch
    as it is now. The reviewing agent must not change the last two.
 2. You run `co-review-test-review.py start`. It sets the copies up and runs the judge
    with no result. If the judge needs none, the review ends here as `not needed`.
-3. It waits for the checks that the rules name, and unpacks what they saved. It stops
-   early if a named check never started and GitHub Actions has nothing left to do.
-4. You start a fresh agent with the prompt it gives. The prompt holds the rules, both
-   versions and the saved files. It does not hold the PR's text, a commit message or
-   anything that this round found.
+3. You start a fresh agent with the prompt it gives. The prompt holds the rules, both
+   versions and, if the checks that the rules name have ended, the files they saved. It
+   does not hold the PR's text, a commit message or anything that this round found.
+4. If those checks had not ended, the agent's result is a draft. The early review stops at
+   step 5 with it. The final one waits for the checks, unpacks what they saved, and has
+   the same agent finish. It stops early if a named check never started and GitHub
+   Actions has nothing left to do.
 5. You run `co-review-test-review.py check`, which has the judge read the result. A
    result that it refuses goes back to the agent once.
-6. It posts the result as a new comment.
+6. The final review posts the result as a new comment. The early one gives the author
+   what the judge said, in `output`.
 
 `state` ends as `posted`, `not needed`, `not applicable` or `not done`. For `not done`
 nothing is posted, so the repository's own check stays red. When the reason was only
 a late check, `test-review --run <run_id> --restart` tries again without a new round.
+The early one ends as `findings` or `no findings` in place of `posted`.
 
-`summary` gives the time that the review took and the time spent waiting for checks.
-The first includes the judging and any correction.
+`summary` gives the time that the agent and the judge took, and the time spent only
+waiting for checks. The first includes any correction.
 
 ## The rules file
 
@@ -81,15 +116,20 @@ Both commands run with `bash -c` from the root of a copy. `judge` runs in a copy
 PR's head, where `origin/<base branch>` and `origin/<default branch>` are refs. They get
 `PATH`, `HOME`, `TMPDIR`, the locale, `USER` and `SHELL`, and:
 
-| Variable                   | Holds                                                                                                                  |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `TEST_REVIEW_RESULT`       | The result's file. It does not exist when `start` runs the judge                                                       |
-| `TEST_REVIEW_FILES`        | A folder with one folder for each artifact, by its name                                                                |
-| `TEST_REVIEW_OLD`          | The old version, where the PR starts from its base branch                                                              |
-| `TEST_REVIEW_BASE`         | The base branch as it is now, which nobody has changed                                                                 |
-| `TEST_REVIEW_COMMIT`       | The commit under review                                                                                                |
-| `TEST_REVIEW_BASE_BRANCH`  | The branch that the PR goes into                                                                                       |
-| `TEST_REVIEW_CHECK_<NAME>` | How each check ended, such as `failure`, or `pending` when `start` runs the judge. `unit-mutants` gives `UNIT_MUTANTS` |
+| Variable                   | Holds                                                                                                                                  |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `TEST_REVIEW_RESULT`       | The result's file. It does not exist when `start` runs the judge                                                                       |
+| `TEST_REVIEW_FILES`        | A folder with one folder for each artifact, by its name                                                                                |
+| `TEST_REVIEW_OLD`          | The old version, where the PR starts from its base branch                                                                              |
+| `TEST_REVIEW_BASE`         | The base branch as it is now, which nobody has changed                                                                                 |
+| `TEST_REVIEW_COMMIT`       | The commit under review                                                                                                                |
+| `TEST_REVIEW_BASE_BRANCH`  | The branch that the PR goes into                                                                                                       |
+| `TEST_REVIEW_CHECK_<NAME>` | How each check ended, such as `failure`, or `pending` for a draft and when `start` runs the judge. `unit-mutants` gives `UNIT_MUTANTS` |
+
+**The judge also reads drafts,** while every `TEST_REVIEW_CHECK_<NAME>` is `pending` and
+`TEST_REVIEW_FILES` holds no artifact. It should then judge what it can, and end with 1 and
+print the findings, not with 2 over what only the checks could tell. If it cannot, the
+early review ends as `not done`, and only the final one counts.
 
 The judge ends with one of these. Anything else, or running out of time, is `not done`.
 

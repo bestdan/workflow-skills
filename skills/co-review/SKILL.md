@@ -297,7 +297,7 @@ label is the only signal of how hard each finding is meant to land.
 
       Under `--local` the first two keys are enough. Do what `next` says: for a PR it checks that the fix landed, publishes the evidence, carries the pass and names any shadow landing. Report `written` and `failed` on the reviewer line, and the carry beside the fix commit.
 
-      **Review the tests when `close` says so**, attended or not. Its base branch asks with `.github/test-review.md`. Run the driver's `test-review --run <run_id>` and do what each `next` says until `ok`, then put its `summary` on the template's **Test review** line. `not done` is never a pass. Tell its agent nothing this round found. [Why and how](references/test-review.md).
+      **Review the tests when `launch` and `close` say so**, attended or not. Run the `test-review` command each gives and do each `next` until `ok`. Never wait for `launch`'s: fix what it finds in time in this commit. Put the final `summary` on the **Test review** line. `not done` is never a pass. Tell its agent nothing this round found. [How](references/test-review.md).
 
 **`--post` disposition (someone else's PR):**
 
