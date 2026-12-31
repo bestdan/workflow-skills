@@ -5,7 +5,9 @@ through the one `run` seam; the git search runs against a throwaway fixture
 repository with GIT_CONFIG_GLOBAL pinned, so no test touches a network.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -191,7 +193,43 @@ class ValidityHolds(unittest.TestCase):
                 IMPORTANCE_WRITE,
             ]
         )
-        self.assertEqual(groups(final(row(), rec)), ["kind", "importance", "status"])
+        out = checks.finalize([row()], [rec], importance_writes=True)[0]
+        self.assertEqual(groups(out), ["kind", "importance", "status"])
+
+    def test_importance_writes_off_drops_only_the_importance_write(self) -> None:
+        rec = record(
+            proposed_writes=[
+                {"group": "kind", "field": "kind", "value": "spike"},
+                IMPORTANCE_WRITE,
+            ]
+        )
+        out = final(row(), rec)
+        self.assertEqual(groups(out), ["kind", "status"])
+        self.assertEqual(out["importance"]["level"], "minor")
+
+    def test_importance_writes_off_without_a_row_drops_it_too(self) -> None:
+        rec = record(proposed_writes=[IMPORTANCE_WRITE])
+        self.assertNotIn("importance", groups(checks.finalize([], [rec])[0]))
+        out = checks.finalize([], [rec], importance_writes=True)[0]
+        self.assertIn("importance", groups(out))
+
+    def test_cli_flag_reaches_finalize(self) -> None:
+        rec = record(proposed_writes=[IMPORTANCE_WRITE])
+        with tempfile.TemporaryDirectory() as d:
+            rows_f, recs_f = os.path.join(d, "rows.json"), os.path.join(d, "recs.json")
+            with open(rows_f, "w") as f:
+                json.dump([row()], f)
+            with open(recs_f, "w") as f:
+                json.dump([rec], f)
+            for flag, want in (([], False), (["--importance-writes"], True)):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = checks.main(
+                        ["finalize", "--rows", rows_f, "--records", recs_f] + flag
+                    )
+                self.assertEqual(code, 0)
+                got = "importance" in groups(json.loads(buf.getvalue())[0])
+                self.assertEqual(got, want)
 
     def test_closure_below_high_holds_too(self) -> None:
         rec = record(
