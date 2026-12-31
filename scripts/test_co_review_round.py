@@ -21,7 +21,6 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -233,11 +232,12 @@ class RoundCase(unittest.TestCase):
     # --- the fixture's world ---
 
     def executable(self, path, body):
-        # One file for each body: macOS scans every new executable's first run.
+        # One file for each body, as a new executable's first run is slow on macOS.
+        # Read-only, so that no test can change it for the ones after it.
         stub = self.shared / "stubs" / hashlib.sha256(body.encode()).hexdigest()
         if not stub.exists():
             stub.write_text(body)
-            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            stub.chmod(0o555)
         path.unlink(missing_ok=True)
         path.symlink_to(stub)
 
