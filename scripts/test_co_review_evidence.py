@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,6 +48,22 @@ OMITTED = {
 }
 
 
+def run_evidence(argv, stdin=""):
+    """Run co-review-evidence.py's main in-process, as the CLI would.
+
+    Returns (returncode, stdout, stderr). A parser.error exit is returncode 2,
+    as it would be for the process.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, "stdin", io.StringIO(stdin)):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = reader_mod.main(argv)
+            except SystemExit as exc:
+                code = exc.code
+    return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
+
+
 def record(head=HEAD_A, **overrides):
     rec = {
         "head": head,
@@ -61,18 +78,8 @@ def record(head=HEAD_A, **overrides):
 
 class RollUpTests(unittest.TestCase):
     def run_roll_up(self, stage, findings, *, post=False):
-        command = [
-            sys.executable,
-            str(ROOT / "scripts" / "co-review-evidence.py"),
-            "roll-up",
-            "--stage",
-            str(stage),
-        ]
-        if post:
-            command.append("--post")
-        return subprocess.run(
-            command, input=json.dumps(findings), text=True, capture_output=True
-        )
+        argv = ["roll-up", "--stage", str(stage), *(["--post"] if post else [])]
+        return run_evidence(argv, stdin=json.dumps(findings))
 
     def test_dispositions_and_verdicts(self):
         cases = [
@@ -113,7 +120,20 @@ class RollUpTests(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout), expected)
 
     def test_invalid_finding_exits_without_verdict(self):
-        result = self.run_roll_up(11, [{"disposition": "posted"}], post=True)
+        # The one case run as a process: it pins the CLI's exit code and streams.
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "co-review-evidence.py"),
+                "roll-up",
+                "--stage",
+                "11",
+                "--post",
+            ],
+            input=json.dumps([{"disposition": "posted"}]),
+            text=True,
+            capture_output=True,
+        )
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
         self.assertIn("finding 1", result.stderr)
@@ -143,8 +163,6 @@ class ReviewPayloadTests(unittest.TestCase):
             )
         )
         command = [
-            sys.executable,
-            str(ROOT / "scripts" / "co-review-evidence.py"),
             "review-payload",
             "--findings",
             str(findings),
@@ -158,7 +176,7 @@ class ReviewPayloadTests(unittest.TestCase):
             str(self.out),
             *extra,
         ]
-        return subprocess.run(command, text=True, capture_output=True)
+        return run_evidence(command)
 
     def test_event_is_the_rolled_up_verdict(self):
         cases = [
@@ -261,10 +279,8 @@ class EvidenceTests(unittest.TestCase):
         findings_path.write_text(json.dumps(findings))
         calls_path = self.tmp / "consult-calls.json"
         calls_path.write_text(json.dumps([] if calls is None else calls))
-        return subprocess.run(
+        return run_evidence(
             [
-                sys.executable,
-                str(ROOT / "scripts" / "co-review-evidence.py"),
                 "build",
                 "--head",
                 HEAD_A,
@@ -279,9 +295,7 @@ class EvidenceTests(unittest.TestCase):
                 "--out",
                 str(self.tmp / "evidence.json"),
                 *extra,
-            ],
-            text=True,
-            capture_output=True,
+            ]
         )
 
     def test_build_stamp_round_trip(self):
