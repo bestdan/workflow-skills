@@ -5,9 +5,14 @@ Each case runs the driver as a subprocess in a real git checkout, with the real
 co-review scripts behind it. Only the network edges are stubs: `gh`, first on
 PATH, answers from a JSON file and logs each call, and the pre-flight's own
 sibling scripts answer from its COREVIEW_PREFLIGHT_DIR seam.
+
+Most tests start from a round that is already some phases in. The helpers that get
+it there are marked `setup_step`: a class runs each distinct step for real once, and
+`drive` replays it after that. What a test itself drives always runs.
 """
 
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import itertools
@@ -16,7 +21,6 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -142,11 +146,36 @@ else:
 """
 
 
+def setup_step(helper):
+    """Let `drive` replay the driver's runs inside this helper."""
+
+    @functools.wraps(helper)
+    def step(self, *args, **kwargs):
+        outer, self.replaying = self.replaying, True
+        try:
+            return helper(self, *args, **kwargs)
+        finally:
+            self.replaying = outer
+
+    return step
+
+
 class RoundCase(unittest.TestCase):
-    def setUp(self):
+    replaying = False
+
+    @classmethod
+    def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        top = Path(tmp.name).resolve()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.shared = Path(tmp.name).resolve()
+        (cls.shared / "stubs").mkdir()
+        cls.replays = {}
+
+    def setUp(self):
+        # The same path for each test, as the driver saves absolute paths.
+        self.top = top = self.shared / "top"
+        top.mkdir()
+        self.addCleanup(shutil.rmtree, top)
         self.home, self.repo, self.checks = top / "home", top / "repo", top / "checks"
         binaries = top / "bin"
         for folder in (self.home, self.repo, self.checks, binaries):
@@ -162,6 +191,7 @@ class RoundCase(unittest.TestCase):
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
             COREVIEW_PREFLIGHT_DIR=str(self.checks),
+            COREVIEW_PREFLIGHT_REQUERY_S="0",
             DRIVER=str(SCRIPT),
         )
         self.executable(binaries / "gh", GH)
@@ -170,7 +200,7 @@ class RoundCase(unittest.TestCase):
         self.check("preflight-conflict", "CONFLICT: clean base=main ref=topic")
         self.check("reach-pr-branch", "ROUTE: enter-name name=x ref=topic")
 
-        self.git("init", "-q", "-b", "topic")
+        self.git("init", "-q", "--template=", "-b", "topic")
         self.git("config", "user.email", "example@example.com")
         self.git("config", "user.name", "Test User")
         self.git("remote", "add", "origin", f"https://github.com/{REPO}.git")
@@ -202,8 +232,14 @@ class RoundCase(unittest.TestCase):
     # --- the fixture's world ---
 
     def executable(self, path, body):
-        path.write_text(body)
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        # One file for each body, as a new executable's first run is slow on macOS.
+        # Read-only, so that no test can change it for the ones after it.
+        stub = self.shared / "stubs" / hashlib.sha256(body.encode()).hexdigest()
+        if not stub.exists():
+            stub.write_text(body)
+            stub.chmod(0o555)
+        path.unlink(missing_ok=True)
+        path.symlink_to(stub)
 
     def check(self, name, line, code=0):
         """Make one pre-flight sibling print `line` and exit `code`."""
@@ -246,10 +282,12 @@ class RoundCase(unittest.TestCase):
         path.write_text(json.dumps({**state, **changes}))
 
     def git(self, *args):
+        # The same commit IDs in each test, or no setup step could be replayed.
+        when = "2001-01-01T00:00:00Z"
         return subprocess.run(
             ["git", *args],
             cwd=self.repo,
-            env=self.env,
+            env={**self.env, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
             check=True,
             capture_output=True,
             text=True,
@@ -302,14 +340,43 @@ class RoundCase(unittest.TestCase):
     # --- running the driver ---
 
     def drive(self, *args, cwd=None, script=SCRIPT):
-        return subprocess.run(
-            [sys.executable, str(script), *args],
-            cwd=cwd or self.repo,
+        """Run the driver, or in a setup step replay the same run from before."""
+        argv, cwd = [sys.executable, str(script), *args], cwd or self.repo
+        given = self.everything(argv, cwd) if self.replaying else None
+        if given and given in self.replays:
+            proc, after = self.replays[given]
+            shutil.rmtree(self.top)
+            shutil.copytree(after, self.top, symlinks=True)
+            return proc
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
             env=self.env,
             capture_output=True,
             text=True,
             timeout=120,
         )
+        if given:
+            after = self.shared / f"after-{len(self.replays)}"
+            shutil.copytree(self.top, after, symlinks=True)
+            self.replays[given] = (proc, after)
+        return proc
+
+    def everything(self, argv, cwd):
+        """A digest of all that a run of the driver can depend on, but the time."""
+        index = self.repo / ".git" / "index"
+        # The index file itself holds inodes and times.
+        staged = self.git("ls-files", "--stage", "-v") if index.exists() else ""
+        digest = hashlib.sha256(repr((argv, str(cwd), self.env, staged)).encode())
+        for path in sorted(self.top.rglob("*")):
+            held = b""
+            if path.is_symlink():
+                held = os.readlink(path).encode()
+            elif path.is_file() and path != index:
+                held = path.read_bytes()
+            row = (str(path), path.lstat().st_mode, hashlib.sha256(held).digest())
+            digest.update(repr(row).encode())
+        return digest.hexdigest()
 
     def answer(self, proc, result):
         self.assertTrue(proc.stdout, proc.stderr)
@@ -574,6 +641,7 @@ class QuestionTests(RoundCase):
 
 
 class AbortTests(RoundCase):
+    @setup_step
     def start(self):
         run = self.prepare("ok", "7")["run_id"]
         self.live("pending", self.posted()[0][1])
@@ -706,6 +774,7 @@ class LaunchCase(RoundCase):
         for name in ("codex", "copilot"):
             self.executable(self.bin / name, "#!/bin/sh\nexit 0\n")
 
+    @setup_step
     def start(self, reviewers, *argv):
         lines = ["local_reviewers:"]
         for reviewer in reviewers:
@@ -1381,19 +1450,21 @@ class CollectCase(LaunchCase):
         self.own.write_text("- a.py:3: mine\n")
         self.executable(self.bin / "sleep", "#!/bin/sh\nexec /bin/sleep 1\n")
 
+    @setup_step
     def begin(self, reviewers, *argv):
         """A launched round, late enough that an unrequested bot is not waited for."""
         self.start(reviewers, *argv)
         gate = ("--book", "GATE: pass agent=book") if "book" in reviewers else ()
         self.entries, _ = self.launches("--route", "cli", *gate)
-        self.bot_time(500)
+        self.bot_time(500, step=300)
 
     def state_file(self):
         return self.folder / "record" / f"{self.run_id}.inputs" / "round.json"
 
-    def bot_time(self, left):
+    def bot_time(self, left, step=1):
+        """Move the bot's deadline. A coarse `step` gives tests the same one, to replay."""
         state = json.loads(self.state_file().read_text())
-        state["bot_deadline"] = int(time.time()) + left
+        state["bot_deadline"] = int(time.time()) // step * step + left
         self.state_file().write_text(json.dumps(state))
 
     def bot(self, *reviewed, requested=True):
@@ -1829,6 +1900,7 @@ class RecordCase(CollectCase):
         super().setUp()
         self.ledger = self.home / ".claude" / "co-review" / "findings.jsonl"
 
+    @setup_step
     def begin_record(self):
         self.begin(["codex"])
         self.ran("codex", "- c.py:1: x\nREVIEW_COMPLETE: FINDINGS")
@@ -2125,6 +2197,7 @@ class RecordTests(RecordCase):
 class CloseCase(RecordCase):
     """A graded round, with one high finding and one that is wrong."""
 
+    @setup_step
     def setUp(self):
         super().setUp()
         self.begin_record()
@@ -2163,6 +2236,7 @@ class CloseCase(RecordCase):
         self.git("commit", "-q", "-m", "Apply co-review fixes")
         return self.git("rev-parse", "HEAD")
 
+    @setup_step
     def pushed(self):
         """A fix commit that `push` passed and the PR now has."""
         self.phase("fix-check", "ok", *self.decide())
@@ -2509,7 +2583,8 @@ class TestReviewCase(CloseCase):
         )
         self.world(rules="there")
         with zipfile.ZipFile(self.home / "artifact.zip", "w") as packed:
-            packed.writestr("lost.json", "failure")
+            # A ZipInfo has a fixed date, so that `end` can be replayed.
+            packed.writestr(zipfile.ZipInfo("lost.json"), "failure")
         # The driver with its waits cut short.
         self.quick = self.home / "quick.py"
         self.quick.write_text(
@@ -2528,6 +2603,7 @@ class TestReviewCase(CloseCase):
         saved = {"id": 3, "expired": False, "name": "lost", "size_in_bytes": 9}
         self.world(checks=rows, artifacts=[saved], busy=status != "completed")
 
+    @setup_step
     def end(self, *files, **decided):
         """Close the round with a fix that holds the judge, and these files."""
         self.phase("fix-check", "ok", *self.decide(**decided))
@@ -3139,12 +3215,14 @@ class LocalCase(CloseCase):
         # A local round reads nothing about a PR.
         self.world(fail=["pr view", "pr diff", "pr list"])
 
+    @setup_step
     def begin(self, reviewers=("codex",), *argv):
         listed = "".join(f"\n  - {name}" for name in reviewers) or " []"
         self.config.write_text(f"local_reviewers:{listed}\n")
         self.prepared = self.prepare("ok", "--local", *argv)
         self.run_id = self.prepared["run_id"]
 
+    @setup_step
     def collected(self):
         self.begin()
         self.entries, _ = self.launches("--route", "cli")
@@ -3153,6 +3231,7 @@ class LocalCase(CloseCase):
         self.transcript(reply["reconciler"]["prompt"], self.verdicts("high", "wrong"))
         return reply
 
+    @setup_step
     def graded(self):
         self.collected()
         return self.record("ok")
@@ -3334,6 +3413,7 @@ class LocalEarlierWorkTests(LocalCase):
 
 
 class LocalFixTests(LocalCase):
+    @setup_step
     def setUp(self):
         super().setUp()
         self.graded()
@@ -3405,6 +3485,7 @@ class PinnedCase(RecordCase):
         self.view["headRefOid"] = self.head
         self.world(views=[self.view], pinned={f"{BASE}...{self.head}": diff})
 
+    @setup_step
     def begin(self, reviewers, *argv):
         names = "".join(f"\n  - {name}" for name in reviewers)
         self.config.write_text(f"local_reviewers:{names}\n")
@@ -3415,7 +3496,7 @@ class PinnedCase(RecordCase):
         gate = ("--book", "GATE: pass agent=book") if "book" in reviewers else ()
         self.launched = self.launch("ok", "--route", "cli", *gate)
         self.entries = {e["reviewer"]: e for e in self.launched["launches"]}
-        self.bot_time(500)
+        self.bot_time(500, step=300)
 
     def phase(self, name, result, *argv):
         return self.answer(self.drive(name, "--run", self.run_id, *argv), result)
@@ -3620,6 +3701,7 @@ class PostCase(PinnedCase):
         self.view["author"] = {"login": "someone"}
         self.world(views=[self.view])
 
+    @setup_step
     def graded(self):
         self.begin_record()
         return self.record("ok")
