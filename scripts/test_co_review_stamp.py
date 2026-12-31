@@ -40,7 +40,14 @@ def stamped_head(body):
 class FakeGh:
     """An in-memory PR comment thread behind the `gh api` calls the script makes."""
 
-    def __init__(self, login="me", comments=(), fail_on=None, fail_path=None):
+    def __init__(
+        self,
+        login="me",
+        comments=(),
+        fail_on=None,
+        fail_path=None,
+        failure=(1, "HTTP 403: Resource not accessible by integration"),
+    ):
         self.login = login
         self.comments = [dict(c) for c in comments]
         self.head = HEAD_B
@@ -51,6 +58,7 @@ class FakeGh:
         # When set, fail_on applies only to calls naming this path fragment, so a
         # test can fail the comment listing while `gh api user` still succeeds.
         self.fail_path = fail_path
+        self.failure = failure  # (exit code, stderr) of the failing call
         self.calls = []
 
     def _url(self, cid):
@@ -61,7 +69,8 @@ class FakeGh:
         method = args[args.index("--method") + 1] if "--method" in args else "GET"
         on_path = self.fail_path is None or any(self.fail_path in a for a in args)
         if method == self.fail_on and on_path:
-            return 1, "", "HTTP 403: Resource not accessible by integration"
+            code, err = self.failure
+            return code, "", err
         if args[:2] == ["pr", "view"]:
             if args[-1] == "headRefOid,baseRefName":
                 return (
@@ -111,6 +120,9 @@ class FakeGh:
 
     def writes(self):
         return [a for a in self.calls if "--method" in a]
+
+    def write_methods(self):
+        return [a[a.index("--method") + 1] for a in self.writes()]
 
     def stamps(self):
         return [c for c in self.comments if MARKER_RE.search(c["body"])]
@@ -176,25 +188,22 @@ class StampTests(unittest.TestCase):
         listing = [a for a in fake.calls if f"repos/{REPO}/issues/{PR}/comments" in a]
         self.assertTrue(any("--paginate" in a for a in listing), fake.calls)
 
-    def test_second_run_updates_in_place(self):
+    def test_reruns_keep_one_stamp(self):
         fake = self.use(FakeGh())
         self.run_main(head=HEAD_A)
         first_id = fake.stamps()[0]["id"]
-        code, out, _ = self.run_main(head=HEAD_B)
-        self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("STAMPED: updated "), out)
-        self.assertEqual(len(fake.stamps()), 1)
-        self.assertEqual(fake.stamps()[0]["id"], first_id)
-        self.assertEqual(stamped_head(fake.stamps()[0]["body"]), HEAD_B)
-
-    def test_identical_rerun_writes_nothing(self):
-        fake = self.use(FakeGh())
-        self.run_main()
-        before = len(fake.writes())
-        code, out, _ = self.run_main()
-        self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("STAMPED: unchanged "), out)
-        self.assertEqual(len(fake.writes()), before)
+        for name, head, outcome, writes in (
+            ("same body writes nothing", HEAD_A, "unchanged", []),
+            ("new head edits in place", HEAD_B, "updated", ["PATCH"]),
+        ):
+            with self.subTest(name):
+                fake.calls.clear()
+                code, out, _ = self.run_main(head=head)
+                self.assertEqual(code, 0)
+                self.assertTrue(out.startswith(f"STAMPED: {outcome} "), out)
+                self.assertEqual(fake.write_methods(), writes)
+                self.assertEqual([c["id"] for c in fake.stamps()], [first_id])
+                self.assertEqual(stamped_head(fake.stamps()[0]["body"]), head)
 
     def test_duplicates_collapse_to_the_oldest(self):
         old = stamp_mod.stamp_body(HEAD_A, "x")
@@ -225,45 +234,33 @@ class StampTests(unittest.TestCase):
         self.assertIn(theirs, fake.comments)
         self.assertIn(plain, fake.comments)
 
-    def test_a_failed_write_exits_nonzero_with_one_line_and_no_traceback(self):
-        fake = self.use(FakeGh(fail_on="POST"))
-        code, out, err = self.run_main()
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertEqual(len(err.strip().splitlines()), 1)
-        self.assertTrue(err.startswith("co-review-stamp: "), err)
-        self.assertIn("403", err)
-        self.assertEqual(fake.stamps(), [])
-
-    def test_a_failed_read_writes_nothing(self):
-        fake = self.use(FakeGh(fail_on="GET"))
-        code, _, err = self.run_main()
-        self.assertEqual(code, 1)
-        self.assertTrue(err.startswith("co-review-stamp: "), err)
-        self.assertEqual(fake.writes(), [])
-
-    def test_a_failed_comment_listing_writes_nothing(self):
-        fake = self.use(FakeGh(fail_on="GET", fail_path="/comments"))
-        code, out, err = self.run_main()
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertTrue(err.startswith("co-review-stamp: "), err)
-        self.assertIn("403", err)
-        # Login resolution ran and succeeded; the listing is what failed.
-        self.assertIn(["api", "user", "--jq", ".login"], fake.calls)
-        self.assertEqual(fake.writes(), [])
-
-    def test_a_failed_patch_exits_nonzero_and_leaves_the_stamp(self):
-        old = stamp_mod.stamp_body(HEAD_A, "x")
-        fake = self.use(
-            FakeGh(comments=[{"id": 5, "login": "me", "body": old}], fail_on="PATCH")
-        )
-        code, out, err = self.run_main(head=HEAD_B)
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertEqual(len(err.strip().splitlines()), 1)
-        self.assertTrue(err.startswith("co-review-stamp: "), err)
-        self.assertEqual(fake.stamps()[0]["body"], old)
+    def test_a_failed_gh_call_exits_1_with_one_line_and_changes_nothing(self):
+        old = {"id": 5, "login": "me", "body": stamp_mod.stamp_body(HEAD_A, "x")}
+        denied = (1, "HTTP 403: Resource not accessible by integration")
+        listing = f"repos/{REPO}/issues/{PR}/comments"
+        # `call` is what the error must name, so each row fails at its own step.
+        for name, comments, on, path, failure, call, writes in (
+            ("gh missing", [], "GET", "user", (127, "not found"), "api user", []),
+            ("login read denied", [], "GET", "user", denied, "api user", []),
+            ("listing denied", [], "GET", listing, denied, listing, []),
+            ("create denied", [], "POST", None, denied, "POST", ["POST"]),
+            ("update denied", [old], "PATCH", None, denied, "PATCH", ["PATCH"]),
+        ):
+            with self.subTest(name):
+                fake = self.use(
+                    FakeGh(
+                        comments=comments, fail_on=on, fail_path=path, failure=failure
+                    )
+                )
+                code, out, err = self.run_main(head=HEAD_B)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertTrue(err.startswith("co-review-stamp: "), err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+                self.assertIn(call, err)
+                self.assertIn(f"(rc {failure[0]}): {failure[1]}", err)
+                self.assertEqual(fake.write_methods(), writes)
+                self.assertEqual(fake.comments, comments)
 
     def test_a_failed_duplicate_delete_is_a_warning_not_a_failure(self):
         old = stamp_mod.stamp_body(HEAD_A, "x")
@@ -284,14 +281,6 @@ class StampTests(unittest.TestCase):
         self.assertIn("9", err)
         kept = [c for c in fake.stamps() if c["id"] == 5][0]
         self.assertEqual(stamped_head(kept["body"]), HEAD_B)
-
-    def test_missing_gh_is_a_failure_not_a_crash(self):
-        orig = stamp_mod.run_gh
-        self.addCleanup(setattr, stamp_mod, "run_gh", orig)
-        stamp_mod.run_gh = lambda args, stdin=None: (127, "", "gh: not found")
-        code, _, err = self.run_main()
-        self.assertEqual(code, 1)
-        self.assertIn("rc 127", err)
 
     def test_summary_is_folded_to_one_line(self):
         fake = self.use(FakeGh())
