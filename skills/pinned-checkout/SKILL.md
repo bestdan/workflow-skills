@@ -94,7 +94,9 @@ caught; it is not copied here so it cannot drift. A miss on an out-of-scope shap
 is closed as by design.
 
 **The `post-checkout` hook is the backstop for those shapes**, and for every actor
-the guard cannot see. By the time it runs git has finished, so its restore is an
+the guard cannot see. The exception is a move that is not a checkout:
+`git symbolic-ref HEAD …` fires no hook, so nothing catches it yet. By the time the
+hook runs git has finished, so its restore is an
 ordinary `git checkout <pin>` and leaves the repo consistent. It costs two things:
 the other branch really is checked out for a moment and the tree is written twice,
 and the restore can fail for ordinary reasons such as local changes — it then says
@@ -102,9 +104,15 @@ so loudly, because a quiet failure would leave exactly the state the pin prevent
 It runs only where it is installed, and `pin-checkout.sh` installs it only when
 `core.hooksPath` is unset.
 
-**The state check is not shipped yet.** Its design, and the three-layer reasoning
-behind all of this, is
+**After a restore, `git checkout` still exits 0.** The hook puts the pin back before
+the shell reaches a chained command, so in `git checkout x && ./setup.sh` the script
+runs on the pin, not on `x`. The message on stderr is the only sign.
+
+**The state check is not shipped yet.** Its plan is
 [`dev_docs/designs/2026-10-04-pinned-checkout-guard-v2.md`](../../dev_docs/designs/2026-10-04-pinned-checkout-guard-v2.md).
+Why the two shipped layers divide the work this way is in the
+`2026-10-04-pinned-checkout-*` records under
+[`dev_docs/decisions/`](../../dev_docs/decisions/INDEX.md).
 
 ### Detached HEAD: the guard and the hook deliberately disagree
 
@@ -113,7 +121,7 @@ detach and fire `post-checkout`, and yanking HEAD back mid-rebase is far worse
 than what it would catch. The **guard** refuses an explicit `--detach`, a commit,
 or a tag as a target, because it sees only the `checkout`/`switch` a caller typed
 and nothing inside a rebase reaches it. They differ only where the guard is
-stricter.
+stricter. So a detach the guard does not see, such as one inside a script, stays.
 
 ## The override
 
@@ -126,7 +134,8 @@ agent already holds the exact command it ran:
 For a refused `gh pr checkout` the word is `gh`. Only an assignment on that one
 invocation counts: naming the variable anywhere else in the command disarms
 nothing. The `post-checkout` hook reads the same variable from its environment,
-so the one `env` prefix gets the move past both layers.
+so the one `env` prefix gets the move past both layers. The move then stands until
+someone runs `git checkout <pin>`; nothing returns the checkout by itself.
 
 The override is for the repo's owner. Do not reach for it to get past a refusal
 you hit while working; the answer to that refusal is a worktree, through

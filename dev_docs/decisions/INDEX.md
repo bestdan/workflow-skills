@@ -13,6 +13,10 @@
 | 2026-11-12 | [Preview draws mermaid fences inside a sandboxed iframe](2026-11-12-local-review-mermaid-in-a-sandboxed-frame.md)                                                  |
 | 2026-11-10 | [The merge audit labels a bypass by its actor](2026-11-10-audit-labels-a-bypass-by-its-actor.md)                                                                   |
 | 2026-11-06 | [`_secret_resolve.py` reads the config pointer and resolver itself, not only through the agent's bridge](2026-11-06-auth-key-helper-reads-config-rungs.md)         |
+| 2026-10-04 | [The pin is refused before git runs and restored after it, by two separate layers](2026-10-04-pinned-checkout-refuse-before-git-restore-after.md)                  |
+| 2026-10-04 | [One environment assignment overrides the pin, and the refusal does not rebuild the command](2026-10-04-pinned-checkout-one-override-and-a-fixed-sentence.md)      |
+| 2026-10-04 | [The pinned-branch guard judges a fixed set of shapes and lets the rest through](2026-10-04-pinned-checkout-guard-judges-fixed-shapes.md)                          |
+| 2026-10-04 | [An explicit detach is refused, and a detached `HEAD` is never put back](2026-10-04-pinned-checkout-detach-is-refused-not-restored.md)                             |
 | 2026-10-02 | [Decision models are one interface with interchangeable backends](2026-10-02-decision-models-are-one-interface.md)                                                 |
 | 2026-09-24 | [`assess-task` stays a subagent: the typed profile is not adopted](2026-09-24-assess-task-stays-a-subagent.md)                                                     |
 | 2026-09-22 | [The eval suite's failures are not all routing failures](2026-09-22-eval-failures-are-not-all-routing.md)                                                          |
