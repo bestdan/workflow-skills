@@ -174,25 +174,19 @@ mkdir -p "$T1"
 
 run_scan "$F1" "$T1"
 assert_eq "task_1/task_13: script exits 0" "0" "$rc"
-assert_contains "$out" "task_1/task_13: CLAIMED line for pr=10 slug=task_1 present" "slug=task_1 "
-assert_contains "$out" "task_1/task_13: CLAIMED line for pr=11 slug=task_13 present" "slug=task_13 "
-# The load-bearing assertion: a naive `grep -F "slug=task_1"` (no trailing
-# space / no anchor) would match BOTH lines, because "task_1" is a substring
-# of "task_13". Prove that isn't happening in either direction.
+# The load-bearing assertion: "task_1" is a substring of "task_13", so a
+# substring match anywhere in the extraction would add, drop or swap a slug.
+# Compare the whole CLAIMED block, in the documented field order, so each PR
+# must read as claiming exactly its own slug, in either direction.
 claimed_lines1="$(printf '%s\n' "$out" | grep '^CLAIMED ')"
-count_task_1="$(printf '%s\n' "$claimed_lines1" | grep -c 'slug=task_1 ')"
-assert_eq "task_1/task_13: exactly one line reads as claiming task_1 (no bleed from task_13)" "1" "$count_task_1"
-count_task_13="$(printf '%s\n' "$claimed_lines1" | grep -c 'slug=task_13 ')"
-assert_eq "task_1/task_13: exactly one line reads as claiming task_13 (no bleed from task_1)" "1" "$count_task_13"
-# And the reverse-direction check: the pre-claim-check recipe (whole-line/
-# whole-token match on a specific candidate slug) must not cross-hit.
-assert_not_contains "$out" "task_1/task_13: task_13's CLAIMED line does not also satisfy a 'slug=task_1 ' query" "pr=11 slug=task_1 "
-assert_not_contains "$out" "task_1/task_13: task_1's CLAIMED line does not also satisfy a 'slug=task_13 ' query" "pr=10 slug=task_13 "
+expected_claimed1="CLAIMED label=task-claim pr=10 slug=task_1 match=body updated=2026-01-01T00:00:00Z
+CLAIMED label=task-claim pr=11 slug=task_13 match=body updated=2026-01-01T00:00:00Z"
+assert_eq "task_1/task_13: one CLAIMED line per PR, each with its own slug (no bleed either way)" "$expected_claimed1" "$claimed_lines1"
 # Both are counted as distinct WIP entries — neither collapsed into the other.
-assert_contains "$out" "task_1/task_13: WIP_SLUGS lists task_1" "task_1"
-assert_contains "$out" "task_1/task_13: WIP_SLUGS lists task_13" "task_13"
 wip_line="$(printf '%s\n' "$out" | grep '^WIP_COUNT:')"
 assert_eq "task_1/task_13: WIP_COUNT is 2 (both distinct)" "WIP_COUNT: 2" "$wip_line"
+wip_slugs1="$(printf '%s\n' "$out" | grep '^WIP_SLUGS:')"
+assert_eq "task_1/task_13: WIP_SLUGS lists both slugs, sorted" "WIP_SLUGS: task_1,task_13" "$wip_slugs1"
 
 # --- Fixture 2: clean no-WIP state -------------------------------------------
 F2="$BASE/f2"
