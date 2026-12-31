@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.348.1] - 2026-12-31
+
+### Fixes
+
+- state what the hook misses, trim the design [#1463] (#2262) (c3e8549e)
+
 ## [2.348.0] - 2026-12-30
 
 ### Features
