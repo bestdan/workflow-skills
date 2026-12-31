@@ -2,9 +2,9 @@
 """Hermetic tests for scripts/co-review-status.py.
 
 Most cases replace the module's run_gh() seam with a recorder, so the API
-path, the context and the state are asserted without a network. One case runs
-the script as a subprocess with a stub `gh` first on PATH, so the real
-subprocess call is exercised too.
+path, the context and the state are asserted without a network. The rest put a
+stub `gh` first on PATH, so the real `gh` call is exercised too; two of them
+also run the script as a subprocess, for its real exit code.
 """
 
 import contextlib
@@ -22,11 +22,19 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-status.py"
+INPUTS = ROOT / "scripts" / "co-review-record-inputs.py"
 
-_spec = importlib.util.spec_from_file_location("co_review_status", SCRIPT)
-assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
-status_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(status_mod)
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None, f"cannot load {path}"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+status_mod = load("co_review_status", SCRIPT)
+inputs_mod = load("co_review_record_inputs", INPUTS)
 
 REPO = "owner/name"
 SHA = "a" * 40
@@ -66,6 +74,39 @@ class FakeGh:
         )
 
 
+STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "$GH_STUB_LOG"
+if [ "$1" = pr ] && [ "$2" = view ]; then
+    printf '%s\\n' "$GH_STUB_HEAD"
+    exit 0
+fi
+cat >> "$GH_STUB_LOG"
+printf '\\n'  >> "$GH_STUB_LOG"
+if [ -n "$GH_STUB_FAIL" ]; then echo "HTTP 500" >&2; exit 1; fi
+echo '{"url": "https://api.github.com/x", "target_url": null}'
+"""
+
+
+@contextlib.contextmanager
+def stub_gh(fail=False, current_head=SHA, current_base="main"):
+    """Yield the env that puts the stub `gh` first on PATH, and its log path."""
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = Path(tmp) / "gh"
+        stub.write_text(STUB)
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        log = Path(tmp) / "log"
+        log.touch()
+        env = {
+            "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+            "GH_STUB_LOG": str(log),
+            "GH_STUB_HEAD": json.dumps(
+                {"headRefOid": current_head, "baseRefName": current_base}
+            ),
+            "GH_STUB_FAIL": "1" if fail else "",
+        }
+        yield env, log
+
+
 class StatusCase(unittest.TestCase):
     """Helpers for the in-process cases; holds no tests of its own."""
 
@@ -80,14 +121,17 @@ class StatusCase(unittest.TestCase):
         self.addCleanup(setattr, status_mod, "run_gh", orig)
         return fake
 
-    def run_main(self, argv):
+    def run_main(self, argv, main=status_mod.main):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = status_mod.main(argv)
+            try:
+                code = main(argv)
+            except SystemExit as exc:
+                code = exc.code
         return code, out.getvalue(), err.getvalue()
 
-    def argv(self, state, sha=SHA, **extra):
-        args = ["--repo", REPO, "--sha", sha, "--state", state, "--description", "d"]
+    def argv(self, state, **extra):
+        args = ["--repo", REPO, "--sha", SHA, "--state", state, "--description", "d"]
         for key, value in extra.items():
             args += [f"--{key.replace('_', '-')}", value]
         return args
@@ -138,66 +182,23 @@ class StatusTests(StatusCase):
         self.assertLessEqual(len(description), 140)
         self.assertTrue(description.startswith("two lines "))
 
-    def test_a_bad_sha_exits_2_without_calling_gh(self):
-        fake = self.use(FakeGh())
-        for bad in ("abc1234", "A" * 40, "g" * 40):
-            with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as cm:
-                    status_mod.main(self.argv("failure", sha=bad))
-                self.assertEqual(cm.exception.code, 2)
-        self.assertEqual(fake.calls, [])
-
-    def test_a_repo_without_a_slash_exits_2_without_calling_gh(self):
-        fake = self.use(FakeGh())
-        argv = [
-            "--repo",
-            "noslash",
-            "--sha",
-            SHA,
-            "--state",
-            "failure",
-            "--description",
-            "d",
-        ]
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as cm:
-                status_mod.main(argv)
-        self.assertEqual(cm.exception.code, 2)
-        self.assertEqual(fake.calls, [])
-
-    def test_a_blank_description_exits_2_without_calling_gh(self):
-        fake = self.use(FakeGh())
-        argv = [
-            "--repo",
-            REPO,
-            "--sha",
-            SHA,
-            "--state",
-            "failure",
-            "--description",
-            "   ",
-        ]
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as cm:
-                status_mod.main(argv)
-        self.assertEqual(cm.exception.code, 2)
-        self.assertEqual(fake.calls, [])
-
-    def test_an_unknown_state_exits_2_without_calling_gh(self):
-        fake = self.use(FakeGh())
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as cm:
-                status_mod.main(self.argv("error"))
-        self.assertEqual(cm.exception.code, 2)
-        self.assertEqual(fake.calls, [])
-
-    def test_explicit_success_is_refused(self):
-        fake = self.use(FakeGh())
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as cm:
-                status_mod.main(self.argv("success"))
-        self.assertEqual(cm.exception.code, 2)
-        self.assertEqual(fake.calls, [])
+    def test_a_usage_error_exits_2_without_calling_gh(self):
+        good = {"--repo": REPO, "--sha": SHA, "--state": "failure"}
+        good["--description"] = "d"
+        for name, flag, bad in (
+            ("short sha", "--sha", "abc1234"),
+            ("uppercase sha", "--sha", "A" * 40),
+            ("non-hex sha", "--sha", "g" * 40),
+            ("repo without a slash", "--repo", "noslash"),
+            ("blank description", "--description", "   "),
+            ("unknown state", "--state", "error"),
+            ("explicit success", "--state", "success"),
+        ):
+            argv = [arg for pair in {**good, flag: bad}.items() for arg in pair]
+            with self.subTest(refused=name):
+                fake = self.use(FakeGh())
+                self.assertEqual(self.run_main(argv)[0], 2)
+                self.assertEqual(fake.calls, [])
 
     def test_a_gh_failure_exits_nonzero_with_a_status_error_line(self):
         self.use(FakeGh(fail=True))
@@ -239,45 +240,19 @@ class OwnerListTests(StatusCase):
         self.assertEqual(len(fake.calls), 1)
 
 
-class SubprocessTests(unittest.TestCase):
-    """The real `gh` call, against a stub first on PATH."""
+class SubprocessTests(StatusCase):
+    """The script as a real process, against a stub `gh` first on PATH."""
 
-    STUB = """#!/bin/sh
-printf '%s\\n' "$*" >> "$GH_STUB_LOG"
-if [ "$1" = pr ] && [ "$2" = view ]; then
-    printf '%s\\n' "$GH_STUB_HEAD"
-    exit 0
-fi
-cat >> "$GH_STUB_LOG"
-printf '\\n'  >> "$GH_STUB_LOG"
-if [ -n "$GH_STUB_FAIL" ]; then echo "HTTP 500" >&2; exit 1; fi
-echo '{"url": "https://api.github.com/x", "target_url": null}'
-"""
-
-    def run_script(self, *argv, fail=False, current_head=SHA, current_base="main"):
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = Path(tmp) / "gh"
-            stub.write_text(self.STUB)
-            stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-            log = Path(tmp) / "log"
-            env = dict(
-                {k: v for k, v in os.environ.items() if k != OWNERS},
-                PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
-                GH_STUB_LOG=str(log),
-                GH_STUB_HEAD=json.dumps(
-                    {"headRefOid": current_head, "baseRefName": current_base}
-                ),
-            )
-            if fail:
-                env["GH_STUB_FAIL"] = "1"
+    def run_script(self, *argv, fail=False):
+        with stub_gh(fail) as (env, log):
             proc = subprocess.run(
                 [sys.executable, str(SCRIPT), *argv],
                 capture_output=True,
                 text=True,
-                env=env,
+                env={**os.environ, **env},
                 timeout=60,
             )
-            return proc, log.read_text() if log.exists() else ""
+            return proc, log.read_text()
 
     def test_posts_through_gh_on_path(self):
         proc, log = self.run_script(
@@ -290,8 +265,26 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             proc.stdout, f"STATUS: pending sha={SHA[:7]} url=https://api.github.com/x\n"
         )
 
+    def test_gh_failure_is_a_status_error_line(self):
+        proc, _ = self.run_script(
+            "--repo",
+            REPO,
+            "--sha",
+            SHA,
+            "--state",
+            "failure",
+            "--description",
+            "d",
+            fail=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue(proc.stdout.startswith("STATUS: error "), proc.stdout)
+
+
+class SavedPlanTests(StatusCase):
+    """--from-run in-process, with every `gh` call going to the stub."""
+
     def test_saved_plan_gates_normal_terminal_status_publication(self):
-        inputs = ROOT / "scripts" / "co-review-record-inputs.py"
         run_id = "2026-12-13T09-00-00Z-1234"
         with tempfile.TemporaryDirectory() as tmp:
             records = Path(tmp)
@@ -310,23 +303,10 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             )
 
             def save(command, *args, expected=0):
-                proc = subprocess.run(
-                    [
-                        sys.executable,
-                        str(inputs),
-                        command,
-                        "--dir",
-                        tmp,
-                        "--run-id",
-                        run_id,
-                        *args,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                self.assertEqual(proc.returncode, expected, proc.stderr)
-                return proc
+                argv = [command, "--dir", tmp, "--run-id", run_id, *args]
+                code, out, err = self.run_main(argv, inputs_mod.main)
+                self.assertEqual(code, expected, err)
+                return out
 
             def reviewer(name, disposition, *extra, expected=0):
                 return save(
@@ -339,21 +319,14 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     expected=expected,
                 )
 
-            def publish(sha=SHA, *, current_head=SHA, current_base="main"):
-                return self.run_script(
-                    "--repo",
-                    REPO,
-                    "--sha",
-                    sha,
-                    "--from-run",
-                    run_id,
-                    "--dir",
-                    tmp,
-                    "--target-url",
-                    PR_URL,
-                    current_head=current_head,
-                    current_base=current_base,
-                )
+            def publish(sha=SHA, **current):
+                argv = ["--repo", REPO, "--sha", sha, "--from-run", run_id]
+                argv += ["--dir", tmp, "--target-url", PR_URL]
+                with stub_gh(**current) as (env, log):
+                    with mock.patch.dict(os.environ, env):
+                        code, out, err = self.run_main(argv)
+                    proc = subprocess.CompletedProcess(argv, code, out, err)
+                    return proc, log.read_text()
 
             save(
                 "init",
@@ -435,9 +408,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             self.assertEqual(writes, "")
 
             reviewer("agy", "failed", "--reason", "stale output")
-            self.assertEqual(
-                json.loads(save("completion").stdout)["failures"], ["agy failed"]
-            )
+            self.assertEqual(json.loads(save("completion"))["failures"], ["agy failed"])
             proc, writes = publish()
             self.assertEqual(proc.returncode, 0)
             self.assertIn('"state": "failure"', writes)
@@ -559,7 +530,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "ran",
             )
             self.assertEqual(
-                json.loads(save("completion").stdout),
+                json.loads(save("completion")),
                 {
                     "state": "success",
                     "description": "3 reviewers ran",
@@ -609,28 +580,6 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             proc, writes = publish()
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(writes, "")
-
-    def test_bad_sha_never_reaches_gh(self):
-        proc, log = self.run_script(
-            "--repo", REPO, "--sha", "abc", "--state", "pending", "--description", "d"
-        )
-        self.assertEqual(proc.returncode, 2)
-        self.assertEqual(log, "")
-
-    def test_gh_failure_is_a_status_error_line(self):
-        proc, _ = self.run_script(
-            "--repo",
-            REPO,
-            "--sha",
-            SHA,
-            "--state",
-            "failure",
-            "--description",
-            "d",
-            fail=True,
-        )
-        self.assertEqual(proc.returncode, 1)
-        self.assertTrue(proc.stdout.startswith("STATUS: error "), proc.stdout)
 
 
 if __name__ == "__main__":
