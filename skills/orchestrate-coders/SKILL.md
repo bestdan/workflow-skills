@@ -34,10 +34,10 @@ A coder is named as `<backend>[:<model>]`:
 
 The optional `:<model>` suffix pins the model **that backend** runs, passed
 through in whatever form the backend understands (an Anthropic model ID for
-`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`,
-`agy:Gemini 4 Neon (High)`. A model suffix containing spaces must be quoted
-on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
-into the task description.
+`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-6`,
+`codex:gpt-6.2-sol`, `agy:gemini-4-neon-high`. Use `agy`'s model IDs, not its
+display names: it renames those. A model suffix containing spaces must be quoted
+on invocation, or the tail bleeds into the task description.
 
 **A spec does not name an effort or a speed. Every dispatch sets both wherever the
 backend takes them.** Take them from the `select-coder` pick, or, for a spec that came
@@ -101,7 +101,7 @@ coders:
   - name: cao-codex
     command: "scripts/cao-coder.sh {SPEC} {WORKTREE} codex:gpt-6.2-sol"
   - name: cao-agy
-    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} 'agy:Gemini 4 Hydrogen (High)'"
+    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} agy:gemini-4-hydrogen-high"
 ```
 
 `command:` substitutes only `{SPEC}` and `{WORKTREE}`; it has no model
@@ -219,9 +219,16 @@ not content failures.
    (`git restore --staged --worktree --source=HEAD -- <packet files>`). Never
    diff or restore paths outside the packet's scope — they may be the user's
    own uncommitted work. **Do this
-   before judging an empty worktree diff** as failure. Then read the diff yourself (the orchestrator is the reviewer of
-   record — never merge a coder's diff unread) and run the packet's
-   verification command in that worktree. Classify failures:
+   before judging an empty worktree diff** as failure. Read the diff yourself
+   against the user's original requirements, even when checks pass. Look for
+   omitted work, unrequested removals and new restrictions, including rules in
+   instructions or config. Run the packet's verification command in that worktree.
+
+   For model training data, independently compare the result with the source
+   records and the requested transformation. Check which records changed and
+   their contents, even if counts match. Park the packet if you cannot verify it.
+   Treat unexplained differences and missing requirements as content failures.
+   Classify failures:
    - **Content failure** (edits wrong on a clean re-run) → back to the **same**
      coder **once** with the failure output appended to the spec; a second
      failure parks the packet as `failed`.

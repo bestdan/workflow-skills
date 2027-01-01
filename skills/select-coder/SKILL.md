@@ -8,7 +8,7 @@ description: Use when choosing which coder agent, model, effort and speed should
 Given a task (or a set of orchestrate-coders packets), recommend which coder
 backend and model should execute it, at which effort and speed. The output is
 one or more ranked picks. Each has a coder spec in orchestrate-coders syntax
-(`opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`, `agy:Gemini 4 Hydrogen (High)`),
+(`opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`, `agy:gemini-4-hydrogen-high`),
 directly usable as a `--coder` argument, plus an effort, a speed and a one-line
 rationale.
 
@@ -206,6 +206,13 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
      paths near the main checkout; fine for scoped worktree edits.
    - opus flagged its own workarounds in pilot runs → prefer when
      verification honesty matters, without skipping the check run.
+   - **Opus 5.6 can silently narrow safe work.** Flag omissions and unrequested
+     restrictions for review against the original request. A flagged Claude Code
+     subagent request may also run on a fallback model or fail.
+   - **Model training data:** for builds, filters or edits, prefer a non-Claude
+     candidate within the eligible row. If none qualifies, report that and keep
+     the row's order and exclusions. For every pick, call for the independent
+     record check in [packet verification](../orchestrate-coders/SKILL.md).
 
 5. **Report**: per candidate — the coder spec, effort, speed, one-line why, and
    the cost tier (`$`, `$$`, `$$$` per matrix). Inside T3 Code, add the
@@ -255,7 +262,7 @@ Take `instanceId`, the model ID and the option names from
 `orchestrator_capabilities`, which wins over this table. Set only options it lists
 for that model: Opus 5.6, for one, lists no `fastMode`. For Claude, also set
 `ultracode` to `false` where it is listed, so that is not inherited either.
-An `agy` name splits in two: `agy:Gemini 4 Neon (High)` is `gemini-4-neon` with
+An `agy` ID splits in two: `agy:gemini-4-neon-high` is `gemini-4-neon` with
 `"thought_level": "high"`.
 
 **`--cao-fleet` picks cannot carry either.** `cao-coder.sh` passes only a model, so

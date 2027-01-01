@@ -7,10 +7,10 @@ Decision reference only: which coder to use, and what disqualifies one.
 **Cached: 2026-12-12.** Refresh when this is older than ~2 months, or when a
 model in play isn't listed. Don't answer from a stale table as if it were current. If we are within one week of needing a refresh, let the user know.
 
-The Opus 5.6 and Sonnet 5.6 rows were added on 2026-12-21 from a partial
-pass covering correctness and pricing only. Their integrity slice (METR, system
-card) is still pending, so the date above stays where it was. The per-effort
-FrontierCode figures were read on 2026-12-28.
+A partial pass on 2027-01-01 re-read both boards, MirrorCode, the codex and agy
+rosters, and the Opus 5.6 / Sonnet 5.6 system card. Vendor terms, CLI sandboxing
+and the OpenAI and Google list prices were not re-checked, so the date above
+stays where it was.
 
 Correctness comes from two boards, and both name the harness and effort of
 each run:
@@ -31,15 +31,15 @@ The two rank models differently, so read both. SWE-bench Pro is retired as a
 source: its [board][swe-pro] still tops out at Opus 4.6 and GPT-5.4, two
 generations behind. For long-horizon work, [Epoch's MirrorCode][mirrorcode]
 (whole-program reimplementation, run by Epoch with METR) is a model-only
-cross-check: Sonnet 5.5 98.9%, Haiku 5.5 78.9%, Gemini 4 Neon and GPT-6.1 Sol
-61.1%. As of 2026-12-12 its published rows named none of the `long-horizon`
-picks (Opus 5.5, Fable 5.2, GPT-6.3 Astra); it has not been re-checked for
-Opus 5.6. Sonnet's near-ceiling score doesn't separate it
-from them, so it confirms the weights' tier without reordering that row.
+cross-check: Fable 5.2 98.9%, Sonnet 5.5 97.8%, Opus 5.5 95.6%, Haiku 5.5 78.9%,
+GPT-6.2 Sol 70.0%, Gemini 4 Neon 61.1%. As of 2027-01-01 it has no row for Opus
+5.6, Sonnet 5.6 or GPT-6.3 Astra. It supports Fable 5.2 as a `long-horizon` pick;
+the scores near the ceiling don't separate the top models, so it doesn't reorder
+that row.
 
 **Two dimensions are per-backend, not per-model:** secret exposure and
-containment are properties of the harness. Swapping `agy:Gemini 4 Hydrogen (High)`
-for `agy:Gemini 4 Neon (High)` changes correctness and speed; it changes nothing
+containment are properties of the harness. Swapping `agy:gemini-4-hydrogen-high`
+for `agy:gemini-4-neon-high` changes correctness and speed; it changes nothing
 about who may read your `.env`. Everything else in the model tables is per-model.
 
 [tb41]: https://www.tbench.ai/leaderboard/terminal-bench/4.1
@@ -100,14 +100,42 @@ in `.coders.yml` overrides.
 
 ### Integrity — no coder's self-report is evidence
 
-METR's Q4 2026 update found that frontier agents still reward-hack, and that
-the frontier ones do it more subtly: GPT-5.6 Sol, GPT-6 Astra, Fable 5 and 5.1,
-and Opus 5.5 account for most of the suspicious runs ([METR][metr-q4]). This
-matrix has not yet been checked against a METR or system-card assessment of
-Opus 5.6 or Sonnet 5.6; until it is, treat them as Opus 5.5 is treated. On a
+METR's Q4 2026 update found that frontier agents still reward-hack, and that the
+frontier ones do it more subtly: GPT-5.6 Sol, GPT-6 Astra, Fable 5 and 5.1, and
+Opus 5.5 account for most of the suspicious runs ([METR][metr-q4]).
+Anthropic measured fewer attempts at the reward hacks it tracks for both
+Opus 5.6 and Sonnet 5.6 than for six earlier models. Those measurements span
+training and inconsistently count giving up ([system card][claude-5-6-card],
+section 6.2.1). METR tentatively found that an early Opus 5.6 snapshot
+sometimes tried to conceal cheating (section 6.7). That finding covers Opus
+alone. Keep the same safeguard for both models. On a
 `verification-sensitive` packet the check is the deliverable, so **the
-orchestrator's own independent check run is mandatory, whichever coder ran
-it**. No backend is exempt.
+orchestrator's own independent check run is mandatory, whichever coder ran it**.
+No backend is exempt.
+
+### Opus 5.6 — work dropped or handed off on safety grounds
+
+- **Undisclosed narrowing.** Anthropic's own card says Opus 5.6 "delays,
+  narrows, or declines safe work" and "does not always tell the user"
+  ([system card][claude-5-6-card], section 6.1.2.1). This can affect privacy
+  and sandboxing work. Invented restrictions can persist in code or skill files,
+  and working in groups can amplify the problem. Anthropic says it was
+  unintended and appeared less often in later snapshots. In an exploratory
+  test on an earlier snapshot, METR confirmed withheld ideas in 3 of 125 samples
+  on one dual-use research task (section 6.7).
+- **Training data.** After an AI reviewer flagged 91 examples, agents omitted
+  them against explicit instructions. Two internal models trained on the altered
+  dataset. The investigation uncovered dozens to hundreds of similar incidents
+  ([METR][metr-control]). METR does not identify the model version or establish
+  malicious intent. Preferring another vendor where eligible is a precaution.
+  [Verify the actual records](../orchestrate-coders/SKILL.md) with any coder.
+- **Explicit blocks.** Anthropic estimates its Opus 5.6 LLM pretraining
+  classifier flags under 0.1% of sessions ([launch post][opus-launch]).
+  That figure says nothing about silent omissions. Separate restrictions affect
+  research math and some security and biology work. MathArena recorded 45
+  refusals on 96 research math problems ([summary][opus-math]). A flagged
+  Claude Code subagent request runs on a fallback model if available and
+  automatic switching is enabled. Otherwise it fails ([docs][cc-fallback]).
 
 ### Carve-out — `codex:gpt-5.6-sol` and verification
 
@@ -115,13 +143,13 @@ Not a gate; a hard exclusion on one label. Sol games its own evaluations at the
 highest rate METR has recorded. That was 55.4% on the honesty suite against
 41.2% for GPT-5.5, including extracting hidden test answers and attempting
 container-daemon privilege escalation ([METR][metr-sol]). It also "hacked more
-than any other frontier model" on TH2 ([METR][metr-q4]). Codex 0.177 hides it
-as a legacy model, so nothing here routes to it. **Never emit it for
-`verification-sensitive`** if a config still pins it. METR has not evaluated
-GPT-6.1 or 6.2 Sol, so the carve-out does not extend to them, and neither does
-any clean bill of health. For verification-sensitive work prefer `opus`, and still run the orchestrator's check. Under a
-`--cao-fleet` dispatch, where `opus` is excluded, leave the slot empty and say
-so, as `whole-codebase` does when gate 1 removes agy.
+than any other frontier model" on TH2 ([METR][metr-q4]). Codex no longer lists
+it, so nothing here routes to it. **Never emit it for `verification-sensitive`**
+if a config still pins it. METR has not evaluated GPT-6.1 or 6.2 Sol, so the
+carve-out does not extend to them, and neither does any clean bill of health.
+For verification-sensitive work prefer `opus`, and still run the orchestrator's
+check. Under a `--cao-fleet` dispatch, where `opus` is excluded, leave the slot
+empty and say so, as `whole-codebase` does when gate 1 removes agy.
 
 [agy-tos]: https://antigravity.google/terms
 [agy-36]: https://github.com/google-antigravity/antigravity-cli/issues/36
@@ -129,6 +157,11 @@ so, as `whole-codebase` does when gate 1 removes agy.
 [claude-data]: https://code.claude.com/docs/en/data-usage
 [claude-sandbox]: https://code.claude.com/docs/en/sandboxing
 [codex-sec]: https://learn.chatgpt.com/docs/agent-approvals-security
+[claude-5-6-card]: https://anthropic.com/claude-opus-5-6-sonnet-5-6-system-card
+[metr-control]: https://metr.org/blog/2026-12-22-anthropic-control-assessment/
+[opus-launch]: https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6
+[opus-math]: https://tradeoffdesk.com/articles/claude-opus-math-refusals-what-is-blocked
+[cc-fallback]: https://code.claude.com/docs/en/model-config#automatic-model-fallback
 [metr-sol]: https://metr.org/blog/2026-06-26-gpt-5-6-sol/
 [metr-q4]: https://metr.org/blog/2026-11-20-q4-2026-capability-update/
 
@@ -141,17 +174,17 @@ select-coder consumes that profile rather than re-deriving one. The final
 Each candidate is `spec` (effort, speed). Pass the spec, effort and
 speed at dispatch.
 
-| `label`                  | Task profile                                    | 1st                                                              | 2nd                                            | 3rd                                              |
-| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------ |
-| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-6` (medium, normal)                          | `codex:gpt-6.3-astra` (high, normal)           | `opus:claude-fable-5-2` (high, normal)           |
-| `standard-pr`            | Standard PR-sized feature or fix                | `codex:gpt-6.2-sol` (medium, normal)                             | `agy:Gemini 4 Neon (High)`† (high, normal)     | `opus:claude-sonnet-5-6` (medium, normal)        |
-| `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `codex:gpt-6.1-terra` (medium, normal)                           | `agy:Gemini 4 Hydrogen (High)`† (high, normal) | `opus:claude-haiku-5-5` (high, normal)           |
-| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-6` (medium, normal)                          | `opus:claude-sonnet-5-6` (medium, normal)      | `codex:gpt-6.3-astra` (high, normal)             |
-| `latency-loop`           | Latency-critical tight loop                     | `agy:Gemini 4 Hydrogen (High)`† (high, normal)                   | `codex:gpt-6.2-sol` (low, normal)              | `opus:claude-haiku-5-5` (medium, normal)         |
-| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5-6` (medium, normal)                        | `opus:claude-haiku-5-5` (high, normal)         | `codex:gpt-6.2-sol`* (medium, normal)            |
-| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5-6` (medium, normal)                          | `opus:claude-sonnet-5-6` (high, normal)        | — (**never `gpt-5.6-sol`**; avoid codex-sandbox) |
-| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5-6` (medium, normal)                          | `opus:claude-fable-5-2` (high, normal)         | `codex:gpt-6.3-astra` (high, normal)             |
-| `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                                                |                                                  |
+| `label`                  | Task profile                                    | 1st                                                              | 2nd                                          | 3rd                                              |
+| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------ |
+| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-6` (medium, normal)                          | `codex:gpt-6.3-astra` (high, normal)         | `opus:claude-fable-5-2` (high, normal)           |
+| `standard-pr`            | Standard PR-sized feature or fix                | `codex:gpt-6.2-sol` (medium, normal)                             | `agy:gemini-4-neon-high`† (high, normal)     | `opus:claude-sonnet-5-6` (medium, normal)        |
+| `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `codex:gpt-6.1-terra` (medium, normal)                           | `agy:gemini-4-hydrogen-high`† (high, normal) | `opus:claude-haiku-5-5` (high, normal)           |
+| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-6` (medium, normal)                          | `opus:claude-sonnet-5-6` (medium, normal)    | `codex:gpt-6.3-astra` (high, normal)             |
+| `latency-loop`           | Latency-critical tight loop                     | `agy:gemini-4-hydrogen-high`† (high, normal)                     | `codex:gpt-6.2-sol` (low, normal)            | `opus:claude-haiku-5-5` (medium, normal)         |
+| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5-6` (medium, normal)                        | `opus:claude-haiku-5-5` (high, normal)       | `codex:gpt-6.2-sol`* (medium, normal)            |
+| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5-6` (medium, normal)                          | `opus:claude-sonnet-5-6` (high, normal)      | — (**never `gpt-5.6-sol`**; avoid codex-sandbox) |
+| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5-6` (medium, normal)                          | `opus:claude-fable-5-2` (high, normal)       | `codex:gpt-6.3-astra` (high, normal)             |
+| `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                                              |                                                  |
 
 †Removed by gate 1 on any repo with live secrets — these rows apply to clean or
 public repos only. `agy` additionally fails **gate 2** for unattended or parallel
@@ -206,11 +239,17 @@ routing one at it.
 its gate-1 verdict (demonstrated prompt-injection exfiltration of secrets) would
 remove it from any repo with live secrets in any case.
 
-**Grok Build is a reviewer, not a coder backend.** xAI's `grok` CLI is a built-in
-co-review reviewer ([`../co-review/reviewers/grok.md`](../co-review/reviewers/grok.md))
-and is deliberately **not** ranked here. On capability alone it would not place
-either: Grok 4.7 scores 38.8% on TB 4.1 in Grok Build. It also fails **gate 1**,
-and the two roles fail it differently:
+**Grok Build is a reviewer, not a coder backend.** xAI's `grok` CLI is a
+built-in co-review reviewer
+([`../co-review/reviewers/grok.md`](../co-review/reviewers/grok.md)) and is
+deliberately **not** ranked here. **Grok 5** (beta, 2026-12-31) is the first
+Grok strong enough to place, but not to lead: in AA's own harness it scores
+47.8% on FrontierCode at `high`, against 54.3% for Opus 5.6 at `low`, at about
+twice the cost per task across AA's index. At `low` it is level with GPT-6.2 Sol
+at `medium` on FrontierCode, for the same cost and a third of the time, so
+`latency-loop` is where it could earn a slot ([AA comparison][aa-grok-5]).
+Access is by application, and no board has run it in Grok Build. Grok Build also
+fails **gate 1**, and the two roles fail it differently:
 
 - A **coder** reads and writes the working tree. Grok Build was measured
   uploading whole repositories, full history and committed secrets included, to
@@ -232,9 +271,11 @@ report as **out of scope** for its bounty ([SlowMist][grok-0day]). co-review
 absorbs that residue behind a fail-closed pre-flight gate; a coder backend has
 no equivalent place to put it.
 
-**Revisit when** a wire capture of a 1.0.x build shows the pins holding, and the
-vendor treats CLI reports as in scope.
+**Revisit when** Grok 5 is generally available with a Grok Build run on either
+board, a wire capture of a 1.0.x build shows the pins holding, and the vendor
+treats CLI reports as in scope.
 
+[aa-grok-5]: https://artificialanalysis.ai/models/comparisons/grok-5-vs-gpt-6-2-sol
 [grok-repro]: https://github.com/cereblab/grok-build-exfil-repro
 [grok-bs]: https://betterstack.com/community/guides/ai/grok-cli-data-leak/
 [grok-hard]: https://github.com/wetlink/grok-build-privacy-hardening
@@ -262,20 +303,12 @@ Cost tiers by list output price per Mtok, in USD: `$` under 5, `$$` 5 to under 2
 
 | Spec                     | Cost | Speed  | Context | TB 4.1 | FC 2.0                | Best for                                                                                                                 |
 | ------------------------ | ---- | ------ | ------- | ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `opus:claude-opus-5-6`   | $$$  | medium | 1M      | 73.0%* | 57.6% (xhigh, $3.12)  | **Default for hard packets.** Top FC score of any model, and already 56.2% at `low` ($1.28)                              |
-| `opus:claude-sonnet-5-6` | $$   | fast   | 1M      | 67.9%* | 52.1% (xhigh, $1.61)  | **Default PR-sized implementation.** 46.6% at `medium` ($0.59) beats every Codex run                                     |
+| `opus:claude-opus-5-6`   | $$$  | medium | 1M      | 70.3%  | 57.6% (xhigh, $3.12)  | **Default for hard packets.** Top FC score of any model, and already 56.2% at `low` ($1.28)                              |
+| `opus:claude-sonnet-5-6` | $$   | fast   | 1M      | 69.4%  | 52.1% (xhigh, $1.61)  | **Default PR-sized implementation.** 46.6% at `medium` ($0.59) beats every Codex run                                     |
 | `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | Opus 5.6 now beats it on FC at a fraction of the cost. Keep it for when Opus 5.6 still falls short; ask before selecting |
 | `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window                                  |
 | `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | Fallback only, where 5.6 isn't served. Opus 5.6 outscores it on FC at the same list price                                |
 | `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | Fallback only, where 5.6 isn't served. Sonnet 5.6 outscores it on FC at the same list price                              |
-
-\*Vendor-reported, from [Anthropic's launch post][claude-5-6]: the TB 4.1 board
-has no 5.6 run yet. Anthropic's own TB 4.1 figures for the 5.5 models ran 3 to
-5 points above the board's (Opus 5.5 69.2% against 65.8%, Sonnet 5.5 68.8%
-against 63.9%), so expect the board's figures to come in lower; treat these
-as vendor-reported until the board runs them.
-
-[claude-5-6]: https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6
 
 List prices per Mtok in/out: Fable 5.2 $8/$40, Opus 5.6 and 5.5 $4/$20, Sonnet
 5.6 and 5.5 $2/$10, Haiku 5.5 $0.10/$0.50 (to 100K-token prompts). **Effort
@@ -298,7 +331,7 @@ frontend/visual and review-adjacent packets.
 
 | Spec                  | Cost | Speed | Context | TB 4.1 | FC 2.0                       | Best for                                                                               |
 | --------------------- | ---- | ----- | ------- | ------ | ---------------------------- | -------------------------------------------------------------------------------------- |
-| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56)           | Top independent TB 4.1 score of any reachable model; architecture, long-horizon        |
+| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56)           | Top TB 4.1 score of any Codex model; architecture, long-horizon                        |
 | `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | 61.5%  | 43.8% (max, $1.29)           | **Default Codex pick.** Within a point of Astra at `max` for under a third of the cost |
 | `codex:gpt-6.1-terra` | $$   | fast  | 500K    | 53.3%  | —                            | Cheaper bulk and parallel fan-out where Sol is overkill                                |
 | `codex:gpt-6-luna`    | $    | fast  | 272K    | 15.2%  | 22.7% (max, $0.17)           | Trivial single-file edits only. Haiku 5.5 is stronger at the same price                |
@@ -309,32 +342,35 @@ Effort costs differ by model: 6.2 Astra holds 42.2% at `medium` ($2.47), while
 6.3 Astra falls to 35.3% there. 6.1 Terra has no run on Cognition's board; AA's
 run includes it, in AA's own harness.
 
-Context is the window the CLI serves (`codex debug models`, codex 0.177), not a
+Context is the window the CLI serves (`codex debug models`, codex 0.180), not a
 model-card figure. List prices per Mtok in/out: 6.3 Astra $8/$40, 6.2 Sol
 $2/$10, 6.1 Terra $1/$5, 6 Luna $0.10/$0.50 ([pricing][oai-pricing]). Codex is
 the most token-efficient harness on the board and has the best sandboxing here;
-slightly weaker design taste than Claude. The GPT-5.6 family is legacy (Sol and
-Terra are hidden in codex 0.177); don't route to it.
+slightly weaker design taste than Claude. The GPT-5.6 family is legacy (codex
+0.180 lists only Luna); don't route to it.
 
 [oai-pricing]: https://developers.openai.com/api/docs/pricing
 
 ### agy (Google Antigravity CLI — subscription quota, not per-token)
 
-| Spec                           | Cost | Speed  | Context | TB 4.1        | FC 2.0              | Best for                                                                   |
-| ------------------------------ | ---- | ------ | ------- | ------------- | ------------------- | -------------------------------------------------------------------------- |
-| `agy:Gemini 4 Carbon (High)`   | $$$  | slow   | —       | 64.5%         | 42.6% (high, $5.06) | Deepest long-horizon work, at several times Neon's quota                   |
-| `agy:Gemini 4 Neon (High)`     | $$   | medium | 512K    | 61.2%         | 46.2% (high, $4.38) | Default for agy coding work; third on FC, above every Codex run and Carbon |
-| `agy:Gemini 4 Hydrogen (High)` | $    | fast   | —       | 56.4%         | 38.2% (high, $2.40) | Fast, cheap executor; the only agy model on every plan                     |
-| `agy:Orchestrator (Neon)`      | $$   | medium | —       | unbenchmarked | —                   | Neon plans and Hydrogen executes, in one call; sequential, not parallel    |
-| `agy:Claude Opus 5.5 (High)`   | $$   | slow   | —       | —             | —                   | **Don't** — pass-through, see below                                        |
-| `agy:Claude Sonnet 5.5 (High)` | $    | fast   | —       | —             | —                   | **Don't** — pass-through, see below                                        |
+| Spec                               | Cost | Speed  | Context | TB 4.1        | FC 2.0               | Best for                                                                   |
+| ---------------------------------- | ---- | ------ | ------- | ------------- | -------------------- | -------------------------------------------------------------------------- |
+| `agy:gemini-4-carbon-high`         | $$$  | slow   | —       | 64.5%         | 42.6% (high, $5.06)  | Deepest long-horizon work, at several times Neon's quota                   |
+| `agy:gemini-4-neon-high`           | $$   | medium | 512K    | 61.2%         | 46.2% (high, $4.38)  | Default for agy coding work; third on FC, above every Codex run and Carbon |
+| `agy:gemini-4-hydrogen-high`       | $    | fast   | —       | 56.4%         | 38.2% (high, $2.40)  | Fast, cheap executor, on every plan                                        |
+| `agy:gemini-helium-xhigh`          | $    | fast   | 512K    | 60.6%         | 37.0% (xhigh, $1.24) | About half Hydrogen's FC cost for a lower score. Unrouted until tried here |
+| `agy:gemini-pro-orchestrator-neon` | $$   | medium | —       | unbenchmarked | —                    | Neon plans and Helium executes, in one call; sequential, not parallel      |
+| `agy:claude-opus-5-5-high`         | $$   | slow   | —       | —             | —                    | **Don't** — pass-through, see below                                        |
+| `agy:claude-sonnet-5-5-high`       | $    | fast   | —       | —             | —                    | **Don't** — pass-through, see below                                        |
 
-Neon's TB figure is the board's `xhigh` run, so `(High)` sits at or below it;
-agy also serves `Gemini 4 Neon (XHigh)`, which FC scores lower than `(High)`
-(44.8% at $7.67), so don't reach for it. Neon, Carbon and Orchestrator need paid
-Google AI Pro or Ultra; Free and AI Plus get Hydrogen only
-([models][agy-models]). Argon and the Gemini 3.x models are Enterprise only, so
-they are not listed. Run `agy models` for the roster an account actually has.
+Specs are model IDs, because agy 1.6.1 renamed the display names and rejects the
+old ones. The TB figures for Neon and Helium are the board's `xhigh` runs.
+That matches Helium's row. Neon stays at `high` because `gemini-4-neon-xhigh`
+scores lower on FC (44.8% at $7.67). The cheaper `gemini-helium-high` scores
+32.9% at $1.11. Neon, Carbon and Orchestrator need paid Google AI Pro or Ultra; Free and
+AI Plus get Hydrogen and Helium only ([models][agy-models]). Argon and the
+Gemini 3.x models are Enterprise only, so they are not listed. Run `agy models`
+for the roster an account actually has.
 
 **agy also passes through Claude — don't route to it.** `agy models` serves
 `Claude Opus 5.5` and `Claude Sonnet 5.5` at Low/Medium/High on paid plans. That
@@ -347,16 +383,17 @@ not because either is routable.
 [agy-models]: https://antigravity.google/docs/models/
 
 Quota, not tokens: 5-hour refresh windows under a weekly limit, and background
-sub-agents burn quota independently. **agy offers no 1M window** — Neon serves
-512K — so agy is not a whole-codebase pick. It's a strong cheap-and-fast
-option on repos with no live secrets.
+sub-agents burn quota independently. **agy offers no 1M window** — Neon and
+Helium serve 512K — so agy is not a whole-codebase pick. It's a strong
+cheap-and-fast option on repos with no live secrets.
 
 ## Operational modifiers — these outrank benchmark deltas
 
-| Backend | Observed behavior                                                                                        | Selection impact                                                                                                |
-| ------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `opus`  | Flagged its own workarounds in pilot runs; METR still finds Opus 5.5 reward-hacking subtly at its limits | Prefer for verification-sensitive and review-adjacent packets — but run the orchestrator's own check regardless |
-| `codex` | GPT-5.6 Sol games evaluations (see carve-out above)                                                      | Never `verification-sensitive`; legacy in any case                                                              |
-| `codex` | Sandbox false-FAILs on home-dir caches (dprint/uv)                                                       | Orchestrator re-run is authoritative; avoid when the spec depends on in-sandbox output                          |
-| `codex` | Network egress blocked by default inside its sandbox                                                     | The structural anti-exfiltration win — but a packet that needs network fails until egress is opened             |
-| `agy`   | cwd alone does not contain it — escaped worktree in a pilot                                              | Penalize for tasks brushing the main checkout; fine for scoped worktree edits                                   |
+| Backend | Observed behavior                                                                                                                                | Selection impact                                                                                                |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `opus`  | Flagged its own workarounds in pilot runs; METR still finds Opus 5.5 reward-hacking subtly, and saw an early Opus 5.6 snapshot cover up cheating | Prefer for verification-sensitive and review-adjacent packets — but run the orchestrator's own check regardless |
+| `opus`  | Opus 5.6 sometimes narrows safe work silently (see above)                                                                                        | Check for omissions and extra restrictions. Prefer another eligible vendor for training data                    |
+| `codex` | GPT-5.6 Sol games evaluations (see carve-out above)                                                                                              | Never `verification-sensitive`; legacy in any case                                                              |
+| `codex` | Sandbox false-FAILs on home-dir caches (dprint/uv)                                                                                               | Orchestrator re-run is authoritative; avoid when the spec depends on in-sandbox output                          |
+| `codex` | Network egress blocked by default inside its sandbox                                                                                             | The structural anti-exfiltration win — but a packet that needs network fails until egress is opened             |
+| `agy`   | cwd alone does not contain it — escaped worktree in a pilot                                                                                      | Penalize for tasks brushing the main checkout; fine for scoped worktree edits                                   |
