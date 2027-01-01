@@ -5353,11 +5353,12 @@ def review_tests(
 ) -> NoReturn:
     run_id, early = args.run, kept.get("early", False)
     commit = pr["head_sha"] if early else state.get("fix") or pr["head_sha"]
-    if args.timed_out and not (
-        kept.get("stage") == "review"
-        and test_review_script.finished(Path(kept["work"]))
-    ):
-        raise test_review_script.NotDone("the reviewing agent ran out of time")
+    given = None
+    if args.timed_out:
+        if kept.get("stage") == "review":
+            given = test_review_script.handed_over(Path(kept["work"]))
+        if not given:
+            raise test_review_script.NotDone("the reviewing agent ran out of time")
     if args.failed:
         raise test_review_script.NotDone(args.failed)
     same_round(run_id, state)
@@ -5402,6 +5403,11 @@ def review_tests(
                 kept["reviewing"],
             )
         read_result(work)
+        # What a stopped agent leaves behind must not replace what it handed over.
+        kept["handed_over"] = given
+        # This ends the `wait` beside the agent, which could stop the next one.
+        kept["plan"]["step"] = kept["plan"].get("step", 0) + 1
+        test_review_script.save_plan(work, kept["plan"])
         # The judge, a correction and the final review can all use these copies next.
         for name, tree in kept.get("trees", {}).items():
             test_review_script.reset_copy(work / name, tree)
@@ -5478,6 +5484,8 @@ def begin_tests(
         "run_id": run_id,
         "commit": commit,
         "base_branch": base,
+        # Counts the times that an agent was reported as ended.
+        "step": 0,
         "old": test_review_script.git("merge-base", commit, tips[base]).strip(),
     }
     folder = tempfile.mkdtemp(prefix="co-review-tests-", dir=args.work)
@@ -5635,7 +5643,8 @@ def agent_limit(run_id: str, kept: Dict[str, Any]) -> str:
         "When the agent has ended, run this unsandboxed: "
         f"{tests_line(run_id, kept, '--reviewed')} If the other command ends first, or "
         "the time is up, cancel the agent, whatever it waits for, and give --timed-out "
-        "instead. That still uses a result that the agent had handed over."
+        "instead. That still uses a result that the agent had handed over. If the other "
+        "command says that there is nothing to do, do nothing."
     )
 
 
@@ -5692,6 +5701,9 @@ def judge_tests(
     found = test_review_script.read_out(work, "check")
     # Read once, so that what is posted is what was judged.
     result = read_result(work)
+    given = kept.get("handed_over")
+    if given and given != test_review_script.digest(result):
+        raise NotDone("the result changed after its agent was stopped")
     if found is None or found["result"] != test_review_script.digest(result):
         check_step(run_id, kept)
     keep_output(run_id, kept, "check")

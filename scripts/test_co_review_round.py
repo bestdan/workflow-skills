@@ -2841,6 +2841,15 @@ class TestReviewEndsTests(TestReviewCase):
         reply = self.phase_answer("ok")
         self.assertEqual((reply["state"], reply["passes"]), ("posted", False))
 
+    def test_what_a_stopped_agent_writes_later_is_not_used(self):
+        self.begin_review()
+        (self.work / "result").write_text("1 lost")
+        self.step({"next": self.hand_over_line()}, "done")
+        reply = self.phase_answer("again", "--timed-out")
+        (self.work / "result").write_text("0 fine")
+        self.step(reply, "check")
+        self.assert_not_done(self.phase_answer("ok"), "after its agent was stopped")
+
     def test_an_agent_that_runs_out_of_time_with_an_unfinished_result(self):
         for late, says in ((False, "0 fine"), (True, "0 other")):
             with self.subTest(handed_over_before=late):
@@ -2875,7 +2884,11 @@ class TestReviewEndsTests(TestReviewCase):
         (new / "extra_test.py").write_text("x")
         (new / ".git/config").write_text("[core]\n\tfsmonitor = touch ../ran\n")
         (old / "ready").unlink()
+        step = json.loads((self.work / "plan.json").read_text())["step"]
         self.judged("2 wrong", 2)
+        # The `wait` beside that agent learns from this that it is over.
+        plan = json.loads((self.work / "plan.json").read_text())
+        self.assertEqual(plan["step"], step + 1)
         self.assertEqual((new / "a.py").read_text(), fine)
         self.assertFalse((new / "extra_test.py").exists())
         # What `setup` made is there again too.

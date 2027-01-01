@@ -216,10 +216,14 @@ def outside_git(folder: Path) -> Iterator[Dict[str, str]]:
     """An environment for git on a copy's files that reads nothing of its `.git`.
 
     The agent and the pull request's code could write there, and git runs commands that
-    a repository's settings name. New objects go where the copies already look.
+    a repository's settings name. New objects go beside the copies, and not into the
+    user's repository, so they go when the folder does.
     """
-    if folder.is_symlink() or not folder.is_dir():
-        raise NotDone(f"{folder} is not the copy that was made")
+    own_objects = folder.parent / "objects"
+    own_objects.mkdir(exist_ok=True)
+    for path in (folder, own_objects):
+        if path.is_symlink() or not path.is_dir():
+            raise NotDone(f"{path} is not the folder that was made")
     objects = Path(git("rev-parse", "--git-path", "objects").strip()).resolve()
     with tempfile.TemporaryDirectory() as own:
         env = quiet_git()
@@ -228,7 +232,8 @@ def outside_git(folder: Path) -> Iterator[Dict[str, str]]:
             **env,
             "GIT_DIR": str(Path(own) / ".git"),
             "GIT_WORK_TREE": str(folder),
-            "GIT_OBJECT_DIRECTORY": str(objects),
+            "GIT_OBJECT_DIRECTORY": str(own_objects),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects),
         }
 
 
@@ -245,8 +250,11 @@ def reset_copy(folder: Path, tree: str) -> None:
     """Undo what the agent did to a copy. Ignored files stay, as `setup` made most."""
     with outside_git(folder) as env:
         git("-C", str(folder), "read-tree", tree, env=env)
-        git("-C", str(folder), "checkout-index", "--all", "--force", env=env)
-        git("-C", str(folder), "clean", "-ffdq", env=env)
+        # Git writes each file by the `.gitattributes` in the copy, which the agent could
+        # change. The first pass puts those back, and the second obeys them.
+        for _ in range(2):
+            git("-C", str(folder), "checkout-index", "--all", "--force", env=env)
+            git("-C", str(folder), "clean", "-ffdq", env=env)
 
 
 def gh(path: str) -> bytes:
@@ -484,15 +492,14 @@ End with one line: `RESULT: written`, or `RESULT: none` and why.
 """
 
 
-def finished(work: Path) -> bool:
-    """Whether the agent said that the result, as it is now, is complete."""
+def handed_over(work: Path) -> Optional[str]:
+    """The digest of the result, if the agent said that it is complete as it is now."""
     said = read_out(work, "done")
     try:
-        return said is not None and said["result"] == digest(
-            read_plain(work / "result")
-        )
+        now = digest(read_plain(work / "result"))
     except OSError:
-        return False
+        return None
+    return now if said is not None and said["result"] == now else None
 
 
 def swap_files(work: Path, fresh: Path) -> None:
@@ -721,21 +728,28 @@ def hand_over(work: Path) -> int:
 
 
 def wait(work: Path, plan: Dict[str, Any]) -> int:
-    """Wait for the agent, and never longer than its time."""
+    """Wait for the agent of this step, and never longer than its time."""
     minutes = plan["rules"]["review_minutes"]
     # Not the monotonic clock, which can stand still while a laptop sleeps.
-    deadline = time.time() + minutes * 60
-    while time.time() < deadline:
-        if finished(work):
+    now = time.time()
+    deadline = now + minutes * 60
+    grace_ends: Optional[float] = None
+    while now < (grace_ends or deadline):
+        try:
+            step = json.loads(read_plain(work / "plan.json")).get("step")
+        except (OSError, ValueError):
+            step = None
+        if step is None or step != plan.get("step"):
+            # Its end still wakes the lead, whose next agent can be at work by now.
+            print("WAIT: this agent was reported as ended, so there is nothing to do")
+            return 0
+        if grace_ends is None and handed_over(work):
             # It should end by itself now.
-            time.sleep(DONE_GRACE)
-            print("WAIT: the agent has handed over its result")
-            return 0
-        if not work.exists():
-            print("WAIT: the review is over")
-            return 0
-        time.sleep(DONE_POLL)
-    print(f"WAIT: the agent's {minutes} minutes are over")
+            grace_ends = min(now + DONE_GRACE, deadline)
+        time.sleep(min(DONE_POLL, max(0, (grace_ends or deadline) - now)))
+        now = time.time()
+    why = "has handed over its result" if grace_ends else f"had its {minutes} minutes"
+    print(f"WAIT: the agent {why}. Cancel it if it has not ended")
     return 0
 
 

@@ -20,12 +20,15 @@ stuck agent sends nothing, and only a sentence told the lead about the 30 minute
 
 1. **A command beside the agent keeps the time.** `wait` ends at the limit, and its end wakes the lead.
    Tried in T3 Code with a limit of 1 minute: it woke a lead that had ended its turn, while the
-   agent's approval request was still open, and the lead could then cancel the agent.
+   agent's approval request was still open, and the lead could then cancel the agent. Each time the
+   lead reports an agent as ended, the plan's `step` goes up. A `wait` from an earlier step sees that
+   and says that there is nothing to do, so it does not make the lead stop the next agent.
 2. **The agent says when its result is complete,** with `done`. A file that is there is not proof: an
    agent can write a first version early and go on. `wait` ends a minute after `done`, so
    an agent that is stuck in its cleanup costs a minute and not the rest of its time.
 3. **A result that was handed over goes to the judge even if the agent had to be stopped.** The work
-   was complete, and the judge is the same. Everything else from a stopped agent is `not done`.
+   was complete, and the judge is the same. Everything else from a stopped agent is `not done`, and so
+   is a result that changes after the agent was stopped.
 4. **The driver resets the copies.** A correction, the finish of a draft and the judge all use them
    after the agent, which may be another one by then. The driver keeps a tree of each copy as `setup`
    left it, and uses git settings of its own, because code that is not trusted can write to the copy's

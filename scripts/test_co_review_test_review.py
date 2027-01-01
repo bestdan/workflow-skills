@@ -151,18 +151,38 @@ class CommandTests(unittest.TestCase):
         self.assertIsNone(review.read_out(self.work, "check"))
 
     def test_the_wait_ends_by_the_limit_or_soon_after_the_result(self):
-        plan = self.plan(review_minutes=1)
+        plan = {**self.plan(review_minutes=2), "step": 1}
         (self.work / "result").write_text("x")
-        for handed_over, slept in ((False, 60), (True, review.DONE_GRACE)):
-            with self.subTest(handed_over=handed_over):
-                if handed_over:
-                    self.assertEqual(self.quietly(review.hand_over), 0)
-                now = [1000.0]
-                with mock.patch.object(review, "time") as clock:
+        for done_at, next_at, ends_at, says in (
+            (None, None, 120, "had its 2 minutes"),
+            (0, None, 60, "has handed over"),
+            (115, None, 120, "has handed over"),
+            # The driver has heard of the agent's end, before or after `done`.
+            (None, 30, 30, "nothing to do"),
+            (0, 30, 30, "nothing to do"),
+        ):
+            with self.subTest(done_at=done_at, next_at=next_at):
+                review.save_plan(self.work, plan)
+                review.unlink_plain(self.work / "out/done.json")
+                now, said = [0.0], io.StringIO()
+
+                def at_this_time():
+                    if now[0] == next_at:
+                        review.save_plan(self.work, {**plan, "step": 2})
+                    if now[0] == done_at:
+                        self.quietly(review.hand_over)
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    at_this_time()
+
+                at_this_time()
+                with mock.patch.object(review, "time") as clock, redirect_stdout(said):
                     clock.time.side_effect = lambda: now[0]
-                    clock.sleep.side_effect = lambda s: now.__setitem__(0, now[0] + s)
-                    self.quietly(review.wait, plan)
-                self.assertEqual(now[0] - 1000, slept)
+                    clock.sleep.side_effect = sleep
+                    review.wait(self.work, plan)
+                self.assertEqual(now[0], ends_at)
+                self.assertIn(says, said.getvalue())
 
     def test_a_copy_goes_back_to_what_setup_left(self):
         """Beyond a changed file: what only git's own rules for files decide."""
@@ -177,7 +197,7 @@ class CommandTests(unittest.TestCase):
 
         git("init", "--quiet", "--template=")
         (copy / "src").mkdir()
-        (copy / "src/a").write_text("fine")
+        (copy / "src/a").write_text("fine\n")
         (copy / "kept.log").write_text("fine")
         (copy / ".gitignore").write_text("*.log\n")
         git("add", "--force", "src/a", "kept.log", ".gitignore")
@@ -197,11 +217,12 @@ class CommandTests(unittest.TestCase):
         (copy / "src").symlink_to(elsewhere)
         (copy / "made").unlink()
         (copy / "made").mkdir()
+        (copy / ".gitattributes").write_text("* text eol=crlf\n")
         (copy / "made/more").write_text("planted")
         review.reset_copy(copy, tree)
         self.assertEqual((copy / "kept.log").read_text(), "fine")
         self.assertFalse((copy / "src").is_symlink())
-        self.assertEqual((copy / "src/a").read_text(), "fine")
+        self.assertEqual((copy / "src/a").read_bytes(), b"fine\n")
         self.assertEqual((elsewhere / "a").read_text(), "mine")
         self.assertEqual((copy / "made").read_text(), "by setup")
         self.assertEqual((copy / "cache.log").read_text(), "by setup")

@@ -88,6 +88,7 @@ waiting for checks. The first includes any correction.
 nothing ends the wait unless you do. The step that starts the agent also gives you a
 `co-review-test-review.py wait` command. It ends when `review_minutes` are over, or a minute
 after the agent has handed over its result. Then cancel the agent and give `--timed-out`.
+One whose agent you have reported as ended says that there is nothing to do.
 
 | You are                       | What holds the limit                                                                                                        |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
