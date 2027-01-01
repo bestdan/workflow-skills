@@ -9,8 +9,8 @@ import io
 import json
 import os
 import re
+import select
 import tempfile
-import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -80,16 +80,29 @@ class CommandTests(unittest.TestCase):
         return json.loads((self.work / "out" / f"{verb}.json").read_text())
 
     def test_a_command_that_hangs_is_stopped_with_what_it_started(self):
-        # The child writes only if it outlives its parent.
-        line = "(sleep 2; touch alive) & sleep 60"
-        log = self.work / "log"
-        began = time.monotonic()
-        env = dict(os.environ)
-        ran = review.run_command(line, self.work, env, 1, log)
+        # The child holds the pipe open for as long as it lives.
+        pipe = self.work / "pipe"
+        os.mkfifo(pipe)
+        reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        wait = review.subprocess.Popen.wait
+
+        def wait_once_started(proc, timeout=None):
+            # The limit counts from the child's start, so a slow machine cannot
+            # reach it with no child there to stop.
+            if timeout is not None:
+                self.assertTrue(select.select([reader], [], [], 30)[0], "no child")
+            return wait(proc, timeout=timeout)
+
+        line = "(echo up; exec sleep 30) >pipe & sleep 10"
+        env, log = dict(os.environ), self.work / "log"
+        with mock.patch.object(review.subprocess.Popen, "wait", wait_once_started):
+            ran = review.run_command(line, self.work, env, 0.01, log)
         self.assertIsNone(ran.code)
-        self.assertLess(time.monotonic() - began, 10)
-        time.sleep(1.5)
-        self.assertFalse((self.work / "alive").exists())
+        self.assertEqual(os.read(reader, 10), b"up\n")
+        # The pipe ends once nothing holds it.
+        self.assertTrue(select.select([reader], [], [], 10)[0], "the child lives")
+        self.assertEqual(os.read(reader, 10), b"")
 
     def test_a_result_too_long_for_a_comment_goes_back_to_the_agent(self):
         plan = self.plan(judge="touch ran")
