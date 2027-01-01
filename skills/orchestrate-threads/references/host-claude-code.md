@@ -48,5 +48,8 @@ Run the `claude` commands outside the Bash sandbox.
 - **The self-check lives in this session** and is lost if it exits. Ask before the
   first one. Without a yes, rely on reports and idle notices, and say that a thread
   that dies silently may go unnoticed.
-- Every child runs on Claude here. If `codex` or another CLI is installed, a builder
+- **Load:** compare `uptime`'s first average with the core count (`nproc`, or
+  `sysctl -n hw.ncpu` on a Mac). Well above it is severe.
+- Every child runs on Claude here, so take `select-coder`'s best Claude pick for
+  `--model`. If `codex` or another CLI is installed, a builder
   session can hand it the coding with `orchestrate-coders`.

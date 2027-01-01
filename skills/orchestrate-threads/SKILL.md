@@ -21,7 +21,7 @@ work they described. It is not permission to merge, publish or spend.
 1. **Read the page for your host** and use only its mechanics:
    - `T3CODE_THREAD_ID` is set and the `t3-code` tools load:
      [`references/host-t3.md`](references/host-t3.md)
-   - otherwise, Claude Code: [`references/host-claude-code.md`](references/host-claude-code.md)
+   - otherwise, if you are Claude Code: [`references/host-claude-code.md`](references/host-claude-code.md)
    - anything else cannot launch and message threads. Say so and stop.
 2. **Find the plan**: a tracker project, a milestone, a plan directory, or a list
    the person gave you. It owns the order.
@@ -69,6 +69,12 @@ your context, and may run on another model or machine without this plugin, so th
 brief stands alone. State what must be true at the end, not the steps. If the
 request leaves a choice open, name it in the brief for the owner to raise; do not
 settle it yourself without telling the person.
+
+**Read the machine's load before each launch.** The thread cap does not protect a
+machine, because other groups of threads may share it, and full local checks are the
+heavy part. Under severe pressure, wait, or use another machine that can do the work
+and that you have checked too. Name the machine in the brief, and what the work
+needs from it (an emulator, a Mac, Linux-only screenshots).
 
 Pass the model, effort and speed on every launch. A child that inherits yours
 runs your expensive settings. `select-coder` picks them.

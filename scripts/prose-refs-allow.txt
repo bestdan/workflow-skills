@@ -104,6 +104,9 @@ skills/co-review/reviewers/grok.md amElnagdy/delegate-skills#119 vendor-evidence
 skills/deliver-task/SKILL.md #818 open-work
 skills/deliver-task/SKILL.md PRE-12 placeholder
 skills/deliver-task/SKILL.md bestdan/workflow-skills#818 open-work
+skills/orchestrate-threads/SKILL.md #10 syntax-example
+skills/orchestrate-threads/SKILL.md #12 syntax-example
+skills/orchestrate-threads/SKILL.md #15 syntax-example
 skills/pinned-checkout/SKILL.md #967 open-work
 skills/research-spike/SKILL.md PRE-142 syntax-example
 skills/select-coder/matrix.md #36 vendor-evidence agy CLI issue on skip-permissions

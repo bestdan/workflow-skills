@@ -27,6 +27,7 @@ tracked docs; link those instead of repeating them here.
 ## Limits
 
 - <only what is specific to this task: shared resources, data, cost>
+- Runs on <machine>, because <what the work needs from it>.
 
 ## Standing limits
 

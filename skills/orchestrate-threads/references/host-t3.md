@@ -10,6 +10,7 @@ Load the `t3-code` tools by name if they are deferred.
 | see its pending question | `t3_pending_request` with `action: list`. Permission prompts are **not** listed: a `waiting` thread with no question has one      |
 | message one              | `t3_thread_send`                                                                                                                  |
 | settle one               | `t3_thread_organize` with `action: settle`                                                                                        |
+| read a machine's load    | `t3_environment_read`: `machine.pressure` for CPU, memory and disk; pass `environmentId` for a linked machine                     |
 | check yourself later     | `schedule_task`, below                                                                                                            |
 
 - **Never `delegate_task` for a PR.** A delegated child cannot watch its own PR, so
