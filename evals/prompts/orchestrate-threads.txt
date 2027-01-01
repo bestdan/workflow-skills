@@ -1,0 +1,1 @@
+We're rebuilding the booking site over the next couple of weeks: new search page, payment changes, and an admin export, across two repos. I want you to run point on it. Keep each topic in its own session with its own PR, start the next one when something merges, and only come to me when you need an answer. Don't do the building yourself in here.

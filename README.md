@@ -13,7 +13,7 @@ A Claude Code plugin bundling Daniel's general engineering workflow skills: coll
 
 ## What's in the box
 
-21 skills, 26 commands, and 3 subagents, organized into eight workflows. Each
+22 skills, 26 commands, and 3 subagents, organized into eight workflows. Each
 entry links to its own doc — that's where the flags, edge cases, and handler
 support live.
 
@@ -111,6 +111,7 @@ cannot delete the refs it releases.
 | Skill                                                                   | Trigger                                                                           | What it does                                                                                                                                                                                |
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [**orchestrate-coders**](skills/orchestrate-coders/SKILL.md)            | `/orchestrate-coders <task> [--coder <backend>[:<model>]]... [-n N]`              | Turn the session into an orchestrator that writes no feature code: decompose into PR-sized packets, dispatch each to a coder backend in an isolated worktree, verify every diff, integrate. |
+| [**orchestrate-threads**](skills/orchestrate-threads/SKILL.md)          | "be the quarterback for this project", or "coordinate these threads and PRs"      | Run a body of work across many threads, one per PR or question: keep the order and open questions, notice anything stuck, and never edit, review or merge. T3 Code or plain Claude Code.    |
 | [**select-coder**](skills/select-coder/SKILL.md)                        | `/select-coder <task> [--refresh] [-n N]`, or "which model should implement this" | Probe which backends are actually available, profile the task, and return N ranked `<backend>:<model>` specs with effort, speed and rationale.                                              |
 | [**assess-task**](skills/assess-task/SKILL.md)                          | `/assess-task <task>`, or "how hard / mechanical is this task"                    | Profile what a task demands — complexity, creativity, scope, autonomy, cost sensitivity, verification criticality. Never picks a model.                                                     |
 | [**`/refresh-coder-comparison`**](commands/refresh-coder-comparison.md) | `/refresh-coder-comparison [backend \| model]`, or a stale matrix cache date      | Re-research the capability matrix — benchmarks, pricing, model rosters, vendor terms — and write it back into `select-coder/matrix.md`.                                                     |
