@@ -46,6 +46,7 @@ Run the `claude` commands outside the Bash sandbox.
 - **A session whose process dies may be restarted by itself** and show `working` with
   no `pid` meanwhile. Look again a minute later before you launch a replacement.
 - **The self-check lives in this session** and is lost if it exits. Ask before the
-  first one, as on any host.
+  first one. Without a yes, rely on reports and idle notices, and say that a thread
+  that dies silently may go unnoticed.
 - Every child runs on Claude here. If `codex` or another CLI is installed, a builder
   session can hand it the coding with `orchestrate-coders`.

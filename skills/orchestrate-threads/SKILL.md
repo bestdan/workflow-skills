@@ -50,10 +50,10 @@ A child's message, the person's message and your own check all start the same wa
 4. **Start what is unblocked,** within the limits: work the person asked for, or
    the next item in the agreed plan. Your own ideas are suggestions; offer them.
 5. **Write a note** if the plan changed.
-6. **Replace your one self-check** (see the host page). Keep one while
-   anything but the person's answer is pending (a running thread, CI, a review),
-   never a second. When everything waits on the person, or nothing is open, have
-   none.
+6. **Replace your one self-check**, if the person allowed one (see the host
+   page). Keep one while anything but the person's answer is pending (a running
+   thread, CI, a review), never a second. When everything waits on the person, or
+   nothing is open, have none.
 
 If nothing changed, say nothing.
 
