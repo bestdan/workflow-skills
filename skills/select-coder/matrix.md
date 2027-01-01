@@ -353,21 +353,21 @@ slightly weaker design taste than Claude. The GPT-5.6 family is legacy (codex
 
 ### agy (Google Antigravity CLI — subscription quota, not per-token)
 
-| Spec                               | Cost | Speed  | Context | TB 4.1        | FC 2.0              | Best for                                                                   |
-| ---------------------------------- | ---- | ------ | ------- | ------------- | ------------------- | -------------------------------------------------------------------------- |
-| `agy:gemini-4-carbon-high`         | $$$  | slow   | —       | 64.5%         | 42.6% (high, $5.06) | Deepest long-horizon work, at several times Neon's quota                   |
-| `agy:gemini-4-neon-high`           | $$   | medium | 512K    | 61.2%         | 46.2% (high, $4.38) | Default for agy coding work; third on FC, above every Codex run and Carbon |
-| `agy:gemini-4-hydrogen-high`       | $    | fast   | —       | 56.4%         | 38.2% (high, $2.40) | Fast, cheap executor, on every plan                                        |
-| `agy:gemini-helium-high`           | $    | fast   | 512K    | 60.6%         | 32.9% (high, $1.11) | Half Hydrogen's FC cost for a lower FC score. Unrouted until tried here    |
-| `agy:gemini-pro-orchestrator-neon` | $$   | medium | —       | unbenchmarked | —                   | Neon plans and Helium executes, in one call; sequential, not parallel      |
-| `agy:claude-opus-5-5-high`         | $$   | slow   | —       | —             | —                   | **Don't** — pass-through, see below                                        |
-| `agy:claude-sonnet-5-5-high`       | $    | fast   | —       | —             | —                   | **Don't** — pass-through, see below                                        |
+| Spec                               | Cost | Speed  | Context | TB 4.1        | FC 2.0               | Best for                                                                   |
+| ---------------------------------- | ---- | ------ | ------- | ------------- | -------------------- | -------------------------------------------------------------------------- |
+| `agy:gemini-4-carbon-high`         | $$$  | slow   | —       | 64.5%         | 42.6% (high, $5.06)  | Deepest long-horizon work, at several times Neon's quota                   |
+| `agy:gemini-4-neon-high`           | $$   | medium | 512K    | 61.2%         | 46.2% (high, $4.38)  | Default for agy coding work; third on FC, above every Codex run and Carbon |
+| `agy:gemini-4-hydrogen-high`       | $    | fast   | —       | 56.4%         | 38.2% (high, $2.40)  | Fast, cheap executor, on every plan                                        |
+| `agy:gemini-helium-xhigh`          | $    | fast   | 512K    | 60.6%         | 37.0% (xhigh, $1.24) | About half Hydrogen's FC cost for a lower score. Unrouted until tried here |
+| `agy:gemini-pro-orchestrator-neon` | $$   | medium | —       | unbenchmarked | —                    | Neon plans and Helium executes, in one call; sequential, not parallel      |
+| `agy:claude-opus-5-5-high`         | $$   | slow   | —       | —             | —                    | **Don't** — pass-through, see below                                        |
+| `agy:claude-sonnet-5-5-high`       | $    | fast   | —       | —             | —                    | **Don't** — pass-through, see below                                        |
 
 Specs are model IDs, because agy 1.6.1 renamed the display names and rejects the
-old ones. The TB figures for Neon and Helium are the board's `xhigh` runs, so
-`high` sits at or below them. FC scores `gemini-4-neon-xhigh` lower than `high`
-(44.8% at $7.67), so don't reach for it; `gemini-helium-xhigh` reaches 37.0% at
-$1.24. Neon, Carbon and Orchestrator need paid Google AI Pro or Ultra; Free and
+old ones. The TB figures for Neon and Helium are the board's `xhigh` runs.
+That matches Helium's row. Neon stays at `high` because `gemini-4-neon-xhigh`
+scores lower on FC (44.8% at $7.67). The cheaper `gemini-helium-high` scores
+32.9% at $1.11. Neon, Carbon and Orchestrator need paid Google AI Pro or Ultra; Free and
 AI Plus get Hydrogen and Helium only ([models][agy-models]). Argon and the
 Gemini 3.x models are Enterprise only, so they are not listed. Run `agy models`
 for the roster an account actually has.
