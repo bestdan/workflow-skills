@@ -23,12 +23,15 @@ Run the `claude` commands outside the Bash sandbox.
 | `working`                                  | running, or waiting on something it will act on                  |
 | `blocked`, `waitingFor: permission prompt` | needs the person's approval; it cannot message you               |
 | `blocked`, `waitingFor: input needed`      | asked the person a question; it cannot message you               |
+| `blocked`, no `waitingFor`                 | ended its turn on a question; the idle notice quotes it          |
 | `done`                                     | its turn ended. That is not "merged": check the PR               |
 | `failed`, `stopped`                        | resume it with a message, as above, or relaunch with a new brief |
 
 - **Names are addresses, so make each one unique and plain**, such as
   `export-button-review`. Give a child your own session name to report to.
   `ListAgents` shows it.
+- **Put everything a child may do in its brief.** Your later messages reach it as
+  another session's, not the person's, so it may refuse anything beyond the brief.
 - **Check the list for the name before launching.** Nothing here stops a second
   launch of the same thread.
 - **The repo must be one the person has already trusted,** or the launch fails.
