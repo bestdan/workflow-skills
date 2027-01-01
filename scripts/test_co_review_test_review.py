@@ -160,6 +160,8 @@ class CommandTests(unittest.TestCase):
             # The driver has heard of the agent's end, before or after `done`.
             (None, 30, 30, "nothing to do"),
             (0, 30, 30, "nothing to do"),
+            (None, 120, 120, "nothing to do"),
+            (0, 60, 60, "nothing to do"),
         ):
             with self.subTest(done_at=done_at, next_at=next_at):
                 review.save_plan(self.work, plan)

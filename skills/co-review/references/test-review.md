@@ -104,11 +104,10 @@ records the result as it is then. With `--timed-out`, the driver takes a result 
 has not changed since, and has the judge read it like any other. Anything else is `not
 done`, and so is a finished draft whose agent did not hand it over again with the checks.
 
-**The tool undoes the planted bugs.** When the agent has ended, and before the judge or
-another agent uses the two copies, the driver puts back every file that `setup` left,
-and deletes new ones. It leaves files that git ignores, such as installed packages, as they
-are. So the agent has nothing to tidy up, and needs no git command that could ask for an
-approval.
+**The tool undoes the planted bugs.** Before the judge or another agent uses the two copies,
+the driver puts back every file that `setup` left, and deletes new ones. It leaves files that
+git ignores, such as installed packages, and files in a submodule as they are. So the agent
+has nothing to tidy up, and needs no git command that could ask for an approval.
 
 ## The rules file
 

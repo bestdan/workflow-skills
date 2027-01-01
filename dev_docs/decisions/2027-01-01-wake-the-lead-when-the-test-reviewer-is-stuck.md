@@ -41,7 +41,8 @@ stuck agent sends nothing, and only a sentence told the lead about the 30 minute
 - **Codex.** [Nothing wakes a Codex lead](https://github.com/openai/codex/issues/33712) when a
   background command ends. Its `wait_agent` takes a limit, so a lead can keep the time if it
   follows the step. Nothing enforces that, and it was not tried.
-- **Files that git ignores.** A change that the agent made to an installed package stays in the copy.
+- **Files that git ignores, and files in a submodule.** A change that the agent made to an installed
+  package stays in the copy.
 
 ## Rejected
 

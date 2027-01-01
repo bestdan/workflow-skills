@@ -5403,14 +5403,12 @@ def review_tests(
                 kept["reviewing"],
             )
         read_result(work)
-        # What a stopped agent leaves behind must not replace what it handed over.
+        # For `settled_result`.
         kept["handed_over"] = given
         # This ends the `wait` beside the agent, which could stop the next one.
         kept["plan"]["step"] = kept["plan"].get("step", 0) + 1
         test_review_script.save_plan(work, kept["plan"])
-        # The judge, a correction and the final review can all use these copies next.
-        for name, tree in kept.get("trees", {}).items():
-            test_review_script.reset_copy(work / name, tree)
+        reset_copies(kept)
         # An earlier answer was for the result before this one.
         test_review_script.unlink_plain(work / "out" / "check.json")
         # A draft is judged only for the author, who needs what it found now.
@@ -5428,6 +5426,9 @@ def review_tests(
         if "wait_from" not in kept:
             save_tests(run_id, kept, wait_from=int(time.time()))
         wait_for_checks(run_id, pr, kept, commit)
+        settled_result(kept)
+        # The judge of an early review can have run a bug there.
+        reset_copies(kept)
         begin_reviewing(run_id, state, kept, finish=True)
     judge_tests(run_id, state, pr, kept, commit, late)
 
@@ -5445,6 +5446,23 @@ def read_result(work: Path) -> bytes:
     except OSError as exc:
         why = f"the reviewing agent left no result that can be read: {exc}"
         raise test_review_script.NotDone(why) from exc
+
+
+def settled_result(kept: Dict[str, Any]) -> bytes:
+    """The result, unless it is no longer what a stopped agent had handed over."""
+    result = read_result(Path(kept["work"]))
+    given = kept.get("handed_over")
+    if given and given != test_review_script.digest(result):
+        raise test_review_script.NotDone(
+            "the result changed after its agent was stopped"
+        )
+    return result
+
+
+def reset_copies(kept: Dict[str, Any]) -> None:
+    """Undo what an agent or the judge did to the copies, before anything uses them."""
+    for name, tree in kept.get("trees", {}).items():
+        test_review_script.reset_copy(Path(kept["work"]) / name, tree)
 
 
 def keep_output(run_id: str, kept: Dict[str, Any], log: str) -> None:
@@ -5700,10 +5718,7 @@ def judge_tests(
     plan, work = kept["plan"], Path(kept["work"])
     found = test_review_script.read_out(work, "check")
     # Read once, so that what is posted is what was judged.
-    result = read_result(work)
-    given = kept.get("handed_over")
-    if given and given != test_review_script.digest(result):
-        raise NotDone("the result changed after its agent was stopped")
+    result = settled_result(kept)
     if found is None or found["result"] != test_review_script.digest(result):
         check_step(run_id, kept)
     keep_output(run_id, kept, "check")
@@ -5720,6 +5735,7 @@ def judge_tests(
             f"{agent_limit(run_id, kept)} The same --failed applies."
         )
         test_review_script.unlink_plain(work / "out" / "done.json")
+        reset_copies(kept)
         save_tests(run_id, kept, stage="review", corrected=True, reviewing=step)
         raise Done("again", reason="the result must be corrected", next=step)
     if found["code"] not in (0, 1):

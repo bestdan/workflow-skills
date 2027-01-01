@@ -2850,6 +2850,16 @@ class TestReviewEndsTests(TestReviewCase):
         self.step(reply, "check")
         self.assert_not_done(self.phase_answer("ok"), "after its agent was stopped")
 
+    def test_a_stopped_agents_draft_that_changes_while_the_checks_run(self):
+        self.end()
+        self.finished("in_progress", None)
+        self.draft()
+        self.step({"next": self.hand_over_line()}, "done")
+        self.phase_answer("again", "--timed-out")
+        (self.work / "result").write_text("0 other")
+        self.finished()
+        self.assert_not_done(self.phase_answer("ok"), "after its agent was stopped")
+
     def test_an_agent_that_runs_out_of_time_with_an_unfinished_result(self):
         for late, says in ((False, "0 fine"), (True, "0 other")):
             with self.subTest(handed_over_before=late):
@@ -2894,6 +2904,10 @@ class TestReviewEndsTests(TestReviewCase):
         # What `setup` made is there again too.
         self.assertTrue((old / "ready").exists())
         self.assertFalse((self.work / "ran").exists())
+        # The judge can run a bug too, and the correction comes after it.
+        (old / "b.py").write_text("planted = 1\n")
+        self.assertIn("Correct it once", self.phase_answer("again")["next"])
+        self.assertFalse((old / "b.py").exists())
 
     def test_a_result_that_changes_after_it_was_judged_is_judged_again(self):
         self.begin_review()

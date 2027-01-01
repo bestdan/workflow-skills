@@ -731,10 +731,10 @@ def wait(work: Path, plan: Dict[str, Any]) -> int:
     """Wait for the agent of this step, and never longer than its time."""
     minutes = plan["rules"]["review_minutes"]
     # Not the monotonic clock, which can stand still while a laptop sleeps.
-    now = time.time()
-    deadline = now + minutes * 60
+    deadline = time.time() + minutes * 60
     grace_ends: Optional[float] = None
-    while now < (grace_ends or deadline):
+    while True:
+        now = time.time()
         try:
             step = json.loads(read_plain(work / "plan.json")).get("step")
         except (OSError, ValueError):
@@ -743,11 +743,13 @@ def wait(work: Path, plan: Dict[str, Any]) -> int:
             # Its end still wakes the lead, whose next agent can be at work by now.
             print("WAIT: this agent was reported as ended, so there is nothing to do")
             return 0
+        # Only after that look, because the step can change during the last sleep.
+        if now >= (grace_ends or deadline):
+            break
         if grace_ends is None and handed_over(work):
             # It should end by itself now.
             grace_ends = min(now + DONE_GRACE, deadline)
-        time.sleep(min(DONE_POLL, max(0, (grace_ends or deadline) - now)))
-        now = time.time()
+        time.sleep(min(DONE_POLL, (grace_ends or deadline) - now))
     why = "has handed over its result" if grace_ends else f"had its {minutes} minutes"
     print(f"WAIT: the agent {why}. Cancel it if it has not ended")
     return 0
