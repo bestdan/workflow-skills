@@ -6,7 +6,7 @@ Run the `claude` commands outside the Bash sandbox.
 
 | To…                   | Use                                                                                                               |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| launch a thread       | `claude --bg -n "<name>" --model <model> --effort <level> "<brief>"`, run from the target repo                    |
+| launch a thread       | `claude --bg --worktree <name> -n "<name>" --model <model> --effort <level> "<brief>"`, run from the target repo  |
 | list threads live     | `claude agents --json --all`                                                                                      |
 | read one              | ask it with `SendMessage`. `claude logs <id>` is raw terminal output, often 30 KB; pipe it through `tail -c 3000` |
 | message one           | `SendMessage` to its name while it is listed with a `status`                                                      |
@@ -35,9 +35,10 @@ Run the `claude` commands outside the Bash sandbox.
 - **Check the list for the name before launching.** Nothing here stops a second
   launch of the same thread.
 - **The repo must be one the person has already trusted,** or the launch fails.
-- **A session that edits gets its own worktree.** To hand a PR from a builder to a
-  reviewer, wait for the builder's `done`, then launch the reviewer from the
-  builder's worktree.
+- **A session that edits gets its own worktree,** which `--worktree` makes. Without
+  it, a session launched from inside a worktree edits that one. To hand a PR from a
+  builder to a reviewer, wait for the builder's `done`, then launch the reviewer
+  from the builder's worktree with no `--worktree`.
 - **A child starts in the person's default permission mode**, so at first expect
   prompts nobody sees. Report them; never choose a looser mode yourself.
 - **End your turn to hear anything.** Idle and exit notices arrive only between turns,

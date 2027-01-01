@@ -32,7 +32,7 @@ Load the `t3-code` tools by name if they are deferred.
 ## The self-check
 
 `schedule_task` is only for a user who asked for scheduling. Ask once, when you set
-up: "May I schedule one check on myself while threads are running?" Without a yes,
+up: "May I schedule one check on myself while work is pending?" Without a yes,
 rely on reports, and say that a thread that dies silently will go unnoticed until
 someone writes to you.
 

@@ -50,9 +50,10 @@ A child's message, the person's message and your own check all start the same wa
 4. **Start what is unblocked,** within the limits: work the person asked for, or
    the next item in the agreed plan. Your own ideas are suggestions; offer them.
 5. **Write a note** if the plan changed.
-6. **Replace your one self-check** (see the host page). Keep one only while a
-   thread is running, never a second. When everything waits on the person, or
-   nothing is open, have none.
+6. **Replace your one self-check** (see the host page). Keep one while
+   anything but the person's answer is pending (a running thread, CI, a review),
+   never a second. When everything waits on the person, or nothing is open, have
+   none.
 
 If nothing changed, say nothing.
 
@@ -106,7 +107,8 @@ Each merge can make the next approval stale.
   they do, choose the order, and ask for the second only after the first lands and
   its owner has updated.
 - If they do not, have one owner merge both heads in a throwaway clone and run the
-  checks. If that passes, either order works: say so, and ask for both.
+  checks. If that passes, either order works: say so, and ask for the second as
+  soon as the first is answered, without waiting for it to land.
 - Watch the files every PR touches, such as a snapshot, lockfile or changelog.
   They cause most repeat approvals. Run those PRs one after another.
 - Avoid stacked PRs.
