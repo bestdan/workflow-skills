@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.348.2] - 2027-01-01
+
+### Fixes
+
+- report co_reviewed only when the stamp was checked [#1540] (#2274) (6a437f54)
+
 ## [2.348.1] - 2026-12-31
 
 ### Fixes
