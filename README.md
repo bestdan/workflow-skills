@@ -164,7 +164,8 @@ entered — `git -C <path> commit`, a redirect or copy into it, `cd <path> &&`
 anything not known to only read, or interpreter code naming the path — and points
 at `EnterWorktree` instead. Reads are allowed: a source or `--config` argument, a
 script that lives in that tree run from this one, a heredoc body that is data
-(not fed to a shell or an interpreter) and mentions it, and `cd <path> && git log`.
+(not fed to a shell or an interpreter) and mentions it, `cd <path> && git log`, and
+a loop there that only reads.
 Two writes into the main checkout are allowed too. One is writing, but not
 removing, a file git ignores and does not track (outside `.claude/` and `.git/`),
 such as co-review's `.co-review.yml`. The other is a fast-forward by
