@@ -150,6 +150,67 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.quietly(review.check, self.plan(), "draft"), 0)
         self.assertIsNone(review.read_out(self.work, "check"))
 
+    def test_the_wait_ends_by_the_limit_or_soon_after_the_result(self):
+        plan = self.plan(review_minutes=1)
+        (self.work / "result").write_text("x")
+        for handed_over, slept in ((False, 60), (True, review.DONE_GRACE)):
+            with self.subTest(handed_over=handed_over):
+                if handed_over:
+                    self.assertEqual(self.quietly(review.hand_over), 0)
+                now = [1000.0]
+                with mock.patch.object(review, "time") as clock:
+                    clock.time.side_effect = lambda: now[0]
+                    clock.sleep.side_effect = lambda s: now.__setitem__(0, now[0] + s)
+                    self.quietly(review.wait, plan)
+                self.assertEqual(now[0] - 1000, slept)
+
+    def test_a_copy_goes_back_to_what_setup_left(self):
+        """Beyond a changed file: what only git's own rules for files decide."""
+        copy, elsewhere = self.work / "new", self.work / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "a").write_text("mine")
+        env = review.quiet_git()
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+        def git(*argv):
+            return review.git("-C", str(copy), *who, *argv, env=env).strip()
+
+        git("init", "--quiet", "--template=")
+        (copy / "src").mkdir()
+        (copy / "src/a").write_text("fine")
+        (copy / "kept.log").write_text("fine")
+        (copy / ".gitignore").write_text("*.log\n")
+        git("add", "--force", "src/a", "kept.log", ".gitignore")
+        git("commit", "--quiet", "-m", "x")
+        commit = git("rev-parse", "HEAD")
+        (copy / "made").write_text("by setup")
+        (copy / "cache.log").write_text("by setup")
+        here = Path.cwd()
+        self.addCleanup(os.chdir, here)
+        # The driver runs in the checkout that the copies take their objects from.
+        os.chdir(copy)
+        tree = review.save_copy(copy, commit)
+        # A tracked file that is ignored, a folder that is now a link, and a new folder.
+        (copy / "kept.log").write_text("planted")
+        (copy / "src/a").unlink()
+        (copy / "src").rmdir()
+        (copy / "src").symlink_to(elsewhere)
+        (copy / "made").unlink()
+        (copy / "made").mkdir()
+        (copy / "made/more").write_text("planted")
+        review.reset_copy(copy, tree)
+        self.assertEqual((copy / "kept.log").read_text(), "fine")
+        self.assertFalse((copy / "src").is_symlink())
+        self.assertEqual((copy / "src/a").read_text(), "fine")
+        self.assertEqual((elsewhere / "a").read_text(), "mine")
+        self.assertEqual((copy / "made").read_text(), "by setup")
+        self.assertEqual((copy / "cache.log").read_text(), "by setup")
+        # A link in the copy's own place would send the files somewhere else.
+        copy.rename(self.work / "moved")
+        copy.symlink_to(elsewhere)
+        with self.assertRaises(review.NotDone):
+            review.reset_copy(copy, tree)
+
     def test_a_copy_that_cannot_be_set_up(self):
         for copy, code, key in (("judge", 1, "problem"), ("old", 0, "warnings")):
             with self.subTest(copy):

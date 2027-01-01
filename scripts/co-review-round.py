@@ -5353,7 +5353,10 @@ def review_tests(
 ) -> NoReturn:
     run_id, early = args.run, kept.get("early", False)
     commit = pr["head_sha"] if early else state.get("fix") or pr["head_sha"]
-    if args.timed_out:
+    if args.timed_out and not (
+        kept.get("stage") == "review"
+        and test_review_script.finished(Path(kept["work"]))
+    ):
         raise test_review_script.NotDone("the reviewing agent ran out of time")
     if args.failed:
         raise test_review_script.NotDone(args.failed)
@@ -5392,12 +5395,16 @@ def review_tests(
             save_files(pr, kept, None)
         begin_reviewing(run_id, state, kept)
     if kept["stage"] == "review":
-        if not args.reviewed:
+        # One that ran out of time gets here only with a result that it had handed over.
+        if not (args.reviewed or args.timed_out):
             again(
                 "the reviewing agent has not been reported as ended",
                 kept["reviewing"],
             )
         read_result(work)
+        # The judge, a correction and the final review can all use these copies next.
+        for name, tree in kept.get("trees", {}).items():
+            test_review_script.reset_copy(work / name, tree)
         # An earlier answer was for the result before this one.
         test_review_script.unlink_plain(work / "out" / "check.json")
         # A draft is judged only for the author, who needs what it found now.
@@ -5615,6 +5622,23 @@ def wait_for_checks(
         time.sleep(max(0, min(CHECK_POLL, deadline - now, slice_end - now)))
 
 
+def agent_limit(run_id: str, kept: Dict[str, Any]) -> str:
+    """How a lead keeps the agent to its time, and what it runs afterwards."""
+    minutes = kept["plan"]["rules"]["review_minutes"]
+    line = test_review_script.script_line("wait", Path(kept["work"]))
+    return (
+        "Run the agent in the background, never in a call that waits for its end. An "
+        "agent that is stuck, such as on an approval, reports nothing, so start this "
+        f"beside it, also in the background and with a limit of {minutes + 2} minutes: "
+        f"{line} In Codex, or if the end of a background command does not wake you, "
+        f"wait for the agent in calls that end within those {minutes} minutes instead. "
+        "When the agent has ended, run this unsandboxed: "
+        f"{tests_line(run_id, kept, '--reviewed')} If the other command ends first, or "
+        "the time is up, cancel the agent, whatever it waits for, and give --timed-out "
+        "instead. That still uses a result that the agent had handed over."
+    )
+
+
 def begin_reviewing(
     run_id: str, state: Dict[str, Any], kept: Dict[str, Any], finish: bool = False
 ) -> NoReturn:
@@ -5625,8 +5649,12 @@ def begin_reviewing(
         # One correction was for the draft, and the whole result can have one too.
         kept.pop("corrected", None)
     work = Path(kept["work"])
+    if not finish:
+        kept["trees"] = {
+            name: test_review_script.save_copy(work / name, plan[key])
+            for name, key in (("old", "old"), ("new", "commit"))
+        }
     where = test_review_script.start_reviewing(work, plan, state["checkout"])
-    minutes = plan["rules"]["review_minutes"]
     fresh = (
         "one fresh sub-agent that can run commands and write files, such as "
         "`general-purpose`: never a fork, and no agent from this round. Give it this "
@@ -5640,10 +5668,9 @@ def begin_reviewing(
         else f"Start {fresh}"
     )
     step += (
-        " Its commands run under your sandbox and approvals. When it has ended, run this "
-        f"unsandboxed: {tests_line(run_id, kept, '--reviewed')} If it is still running "
-        f"after {minutes} minutes, cancel it and give --timed-out instead. If it cannot "
-        "start, or ends with no result, give --failed and the reason."
+        " Its commands run under your sandbox and approvals. "
+        f"{agent_limit(run_id, kept)} If it cannot start, or ends with no result, give "
+        "--failed and the reason."
     )
     now = int(time.time())
     save_tests(run_id, kept, stage="review", review_from=now, reviewing=step)
@@ -5678,9 +5705,9 @@ def judge_tests(
             f"Send the same agent this, and nothing else: {work / 'out/check.txt'} says "
             "what is wrong with your result. Correct it once, under the same rules and limits. "
             "If it cannot be reached, use a new sub-agent, with the first prompt as well. "
-            f"When it has ended, run: {tests_line(run_id, kept, '--reviewed')} The same "
-            "limit and the same --timed-out and --failed apply."
+            f"{agent_limit(run_id, kept)} The same --failed applies."
         )
+        test_review_script.unlink_plain(work / "out" / "done.json")
         save_tests(run_id, kept, stage="review", corrected=True, reviewing=step)
         raise Done("again", reason="the result must be corrected", next=step)
     if found["code"] not in (0, 1):

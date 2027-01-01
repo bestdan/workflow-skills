@@ -2645,6 +2645,10 @@ class TestReviewCase(CloseCase):
         (self.work / "result").write_text(says)
         return reply
 
+    def hand_over_line(self):
+        """The command that the prompt gives the agent for the end of its work."""
+        return (self.work / "prompt.md").read_text()
+
     def judged(self, result, code):
         """The agent writes `result`, and the command judges it."""
         (self.work / "result").write_text(result)
@@ -2826,6 +2830,57 @@ class TestReviewEndsTests(TestReviewCase):
         reply = self.phase_answer("ok")
         self.assertEqual((reply["state"], reply["passes"]), ("posted", True))
         self.assertIn("0 right", self.comments()[0]["body"])
+
+    def test_a_result_handed_over_outlives_an_agent_that_is_stuck(self):
+        self.begin_review()
+        (self.work / "result").write_text("1 lost")
+        self.assertEqual(self.step({"next": self.hand_over_line()}, "done"), 0)
+        # It gets no easier a judge than a result of an agent that ended.
+        reply = self.phase_answer("again", "--timed-out")
+        self.assertEqual(self.step(reply, "check"), 1)
+        reply = self.phase_answer("ok")
+        self.assertEqual((reply["state"], reply["passes"]), ("posted", False))
+
+    def test_an_agent_that_runs_out_of_time_with_an_unfinished_result(self):
+        for late, says in ((False, "0 fine"), (True, "0 other")):
+            with self.subTest(handed_over_before=late):
+                if late:
+                    self.step(self.phase_answer("again", "--restart"), "start")
+                    self.phase_answer("again")
+                else:
+                    self.begin_review()
+                (self.work / "result").write_text("0 fine")
+                if late:
+                    self.step({"next": self.hand_over_line()}, "done")
+                # It went on writing after it had handed the result over.
+                (self.work / "result").write_text(says)
+                reply = self.phase_answer("ok", "--timed-out")
+                self.assert_not_done(reply, "ran out of time")
+
+    def test_a_correction_that_runs_out_of_time(self):
+        self.begin_review()
+        (self.work / "result").write_text("2 wrong")
+        self.step({"next": self.hand_over_line()}, "done")
+        self.step(self.phase_answer("again", "--reviewed"), "check")
+        self.phase_answer("again")
+        reply = self.phase_answer("ok", "--timed-out")
+        self.assert_not_done(reply, "ran out of time")
+
+    def test_a_planted_bug_reaches_neither_the_judge_nor_a_later_agent(self):
+        # The judge sees what the agent left, so look at the copies just before it.
+        self.begin_review()
+        old, new = self.work / "old", self.work / "new"
+        fine = (new / "a.py").read_text()
+        (new / "a.py").write_text("planted = 1\n")
+        (new / "extra_test.py").write_text("x")
+        (new / ".git/config").write_text("[core]\n\tfsmonitor = touch ../ran\n")
+        (old / "ready").unlink()
+        self.judged("2 wrong", 2)
+        self.assertEqual((new / "a.py").read_text(), fine)
+        self.assertFalse((new / "extra_test.py").exists())
+        # What `setup` made is there again too.
+        self.assertTrue((old / "ready").exists())
+        self.assertFalse((self.work / "ran").exists())
 
     def test_a_result_that_changes_after_it_was_judged_is_judged_again(self):
         self.begin_review()
@@ -3033,6 +3088,17 @@ class EarlyReuseTests(EarlyReviewCase):
         (comment,) = self.comments()
         self.assertIn(f"commit={self.head} ", comment["body"])
         self.assertIn("0 whole", comment["body"])
+
+    def test_a_draft_handed_over_is_not_the_finished_review(self):
+        self.draft("--early")
+        self.step({"next": self.hand_over_line()}, "done")
+        self.step(self.phase_answer("again", "--early", "--timed-out"), "check")
+        self.assertEqual(self.phase_answer("ok", "--early")["state"], "no findings")
+        self.phase("close", "ok", *self.decide(high="deferred"))
+        self.finished()
+        self.phase_answer("again")
+        reply = self.phase_answer("ok", "--timed-out")
+        self.assert_not_done(reply, "ran out of time")
 
     def test_an_agent_at_work_when_the_round_ends_goes_on(self):
         self.draft("--early")

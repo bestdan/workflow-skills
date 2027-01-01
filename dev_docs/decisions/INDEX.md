@@ -4,6 +4,7 @@
 
 | Date       | Decision                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2027-01-01 | [Wake the lead when the test reviewer is stuck, and keep a result it handed over](2027-01-01-wake-the-lead-when-the-test-reviewer-is-stuck.md)                     |
 | 2026-12-30 | [Start the test review beside the code review, and finish it on the final commit](2026-12-30-start-the-test-review-beside-the-code-review.md)                      |
 | 2026-12-25 | [End the paired repo-access trial, give codex repo access, and check agy's cost first](2026-12-25-end-repo-access-trial-and-give-codex-access.md)                  |
 | 2026-12-13 | [Only a `(blocking)` finding left unfixed holds the lander](2026-12-13-only-blocking-findings-hold-the-lander.md)                                                  |
