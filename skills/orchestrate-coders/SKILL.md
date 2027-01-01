@@ -34,10 +34,10 @@ A coder is named as `<backend>[:<model>]`:
 
 The optional `:<model>` suffix pins the model **that backend** runs, passed
 through in whatever form the backend understands (an Anthropic model ID for
-`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`,
-`agy:Gemini 4 Neon (High)`. A model suffix containing spaces must be quoted
-on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
-into the task description.
+`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-6`,
+`codex:gpt-6.2-sol`, `agy:gemini-4-neon-high`. Use `agy`'s model IDs, not its
+display names: it renames those. A model suffix containing spaces must be quoted
+on invocation, or the tail bleeds into the task description.
 
 **A spec does not name an effort or a speed. Every dispatch sets both wherever the
 backend takes them.** Take them from the `select-coder` pick, or, for a spec that came
@@ -101,7 +101,7 @@ coders:
   - name: cao-codex
     command: "scripts/cao-coder.sh {SPEC} {WORKTREE} codex:gpt-6.2-sol"
   - name: cao-agy
-    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} 'agy:Gemini 4 Hydrogen (High)'"
+    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} agy:gemini-4-hydrogen-high"
 ```
 
 `command:` substitutes only `{SPEC}` and `{WORKTREE}`; it has no model

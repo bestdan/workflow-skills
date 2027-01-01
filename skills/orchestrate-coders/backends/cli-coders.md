@@ -113,7 +113,7 @@ needs an Antigravity login and network (run unsandboxed). Five hard rules:
   and the whole run ends `no output produced`, with no report and no
   `PACKET_COMPLETE:` line. The orchestrator runs the verify command anyway
   (shared contract step 5 above).
-- Pin `--model` (default `"Gemini 4 Hydrogen (High)"`; the `agy:<model>` suffix
+- Pin `--model` (default `"gemini-4-hydrogen-high"`; the `agy:<model>` suffix
   overrides). Before dispatch, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agy_roster.py" "<requested model>"` in the coder's dispatch environment. Use the printed model in the command below. On failure, skip agy with the reason. Only pass `--approve-fallback` if the operator has authorized this coder invocation with Hydrogen, including its workspace and write access. Normal Bash approvals still apply. Report the resolved model for completed packets and name the requested pin if it changed.
 
 ```sh

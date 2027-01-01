@@ -8,7 +8,7 @@ description: Use when choosing which coder agent, model, effort and speed should
 Given a task (or a set of orchestrate-coders packets), recommend which coder
 backend and model should execute it, at which effort and speed. The output is
 one or more ranked picks. Each has a coder spec in orchestrate-coders syntax
-(`opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`, `agy:Gemini 4 Hydrogen (High)`),
+(`opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`, `agy:gemini-4-hydrogen-high`),
 directly usable as a `--coder` argument, plus an effort, a speed and a one-line
 rationale.
 
@@ -255,7 +255,7 @@ Take `instanceId`, the model ID and the option names from
 `orchestrator_capabilities`, which wins over this table. Set only options it lists
 for that model: Opus 5.6, for one, lists no `fastMode`. For Claude, also set
 `ultracode` to `false` where it is listed, so that is not inherited either.
-An `agy` name splits in two: `agy:Gemini 4 Neon (High)` is `gemini-4-neon` with
+An `agy` ID splits in two: `agy:gemini-4-neon-high` is `gemini-4-neon` with
 `"thought_level": "high"`.
 
 **`--cao-fleet` picks cannot carry either.** `cao-coder.sh` passes only a model, so
