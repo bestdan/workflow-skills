@@ -206,13 +206,13 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
      paths near the main checkout; fine for scoped worktree edits.
    - opus flagged its own workarounds in pilot runs → prefer when
      verification honesty matters, without skipping the check run.
-   - **Opus 5.6 sometimes drops or narrows work on safety grounds without
-     saying so.** Say in the report that its diff needs a read for removals
-     nobody asked for. For a packet that builds, filters or edits model training
-     data, prefer a non-Claude pick that passes the gates, and ask for a
-     before-and-after record comparison whichever coder runs it. Its classifiers
-     also block LLM pretraining, cryptography and some security work, which may
-     then run on an older model.
+   - **Opus 5.6 can silently narrow safe work.** Flag omissions and unrequested
+     restrictions for review against the original request. A flagged Claude Code
+     subagent request may also run on a fallback model or fail.
+   - **Model training data:** for builds, filters or edits, prefer a non-Claude
+     candidate within the eligible row. If none qualifies, report that and keep
+     the row's order and exclusions. For every pick, call for the independent
+     record check in [packet verification](../orchestrate-coders/SKILL.md).
 
 5. **Report**: per candidate — the coder spec, effort, speed, one-line why, and
    the cost tier (`$`, `$$`, `$$$` per matrix). Inside T3 Code, add the

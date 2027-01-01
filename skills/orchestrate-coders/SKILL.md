@@ -219,9 +219,16 @@ not content failures.
    (`git restore --staged --worktree --source=HEAD -- <packet files>`). Never
    diff or restore paths outside the packet's scope — they may be the user's
    own uncommitted work. **Do this
-   before judging an empty worktree diff** as failure. Then read the diff yourself (the orchestrator is the reviewer of
-   record — never merge a coder's diff unread) and run the packet's
-   verification command in that worktree. Classify failures:
+   before judging an empty worktree diff** as failure. Read the diff yourself
+   against the user's original requirements, even when checks pass. Look for
+   omitted work, unrequested removals and new restrictions, including rules in
+   instructions or config. Run the packet's verification command in that worktree.
+
+   For model training data, independently compare the result with the source
+   records and the requested transformation. Check which records changed and
+   their contents, even if counts match. Park the packet if you cannot verify it.
+   Treat unexplained differences and missing requirements as content failures.
+   Classify failures:
    - **Content failure** (edits wrong on a clean re-run) → back to the **same**
      coder **once** with the failure output appended to the spec; a second
      failure parks the packet as `failed`.
