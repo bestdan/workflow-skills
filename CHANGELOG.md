@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.349.0] - 2027-01-01
+
+### Features
+
+- add a skill to run work across threads [N/A] (#2275) (fb4c1d64)
+
 ## [2.348.2] - 2027-01-01
 
 ### Fixes
