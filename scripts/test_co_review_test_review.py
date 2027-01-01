@@ -150,6 +150,111 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.quietly(review.check, self.plan(), "draft"), 0)
         self.assertIsNone(review.read_out(self.work, "check"))
 
+    def test_the_wait_ends_by_the_limit_or_soon_after_the_result(self):
+        plan = {**self.plan(review_minutes=2), "step": 1}
+        (self.work / "result").write_text("x")
+        for done_at, next_at, ends_at, says in (
+            (None, None, 120, "had its 2 minutes"),
+            (0, None, 60, "has handed over"),
+            (115, None, 120, "has handed over"),
+            # The driver has heard of the agent's end, before or after `done`.
+            (None, 30, 30, "nothing to do"),
+            (0, 30, 30, "nothing to do"),
+            (None, 120, 120, "nothing to do"),
+            (0, 60, 60, "nothing to do"),
+        ):
+            with self.subTest(done_at=done_at, next_at=next_at):
+                review.save_plan(self.work, plan)
+                review.unlink_plain(self.work / "out/done.json")
+                now, said = [0.0], io.StringIO()
+
+                def at_this_time():
+                    if now[0] == next_at:
+                        review.save_plan(self.work, {**plan, "step": 2})
+                    if now[0] == done_at:
+                        self.quietly(review.hand_over)
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    at_this_time()
+
+                at_this_time()
+                with mock.patch.object(review, "time") as clock, redirect_stdout(said):
+                    clock.time.side_effect = lambda: now[0]
+                    clock.sleep.side_effect = sleep
+                    review.wait(self.work, plan)
+                self.assertEqual(now[0], ends_at)
+                self.assertIn(says, said.getvalue())
+
+    def test_the_wait_goes_on_without_a_plan_that_can_be_read(self):
+        plan = {**self.plan(review_minutes=2), "step": 1}
+        for over, ends_at in ((False, 120), (True, 0)):
+            with self.subTest(over=over):
+                now = [0.0]
+                review.replace_plain(self.work / "plan.json", "{")
+                if over:
+                    review.remove(self.work)
+                with mock.patch.object(review, "time") as clock:
+                    clock.time.side_effect = lambda: now[0]
+                    clock.sleep.side_effect = lambda s: now.__setitem__(0, now[0] + s)
+                    self.quietly(review.wait, plan)
+                self.assertEqual(now[0], ends_at)
+
+    def test_the_agents_own_folder_is_never_a_link(self):
+        elsewhere = self.work / "elsewhere"
+        elsewhere.mkdir()
+        (self.work / "saved").symlink_to(elsewhere)
+        with self.assertRaises(review.NotDone):
+            review.start_reviewing(self.work, self.plan(), "/checkout")
+
+    def test_a_copy_goes_back_to_what_setup_left(self):
+        """Beyond a changed file: what only git's own rules for files decide."""
+        copy, elsewhere = self.work / "new", self.work / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "a").write_text("mine")
+        env = review.quiet_git()
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+        def git(*argv):
+            return review.git("-C", str(copy), *who, *argv, env=env).strip()
+
+        git("init", "--quiet", "--template=")
+        (copy / "src").mkdir()
+        (copy / "src/a").write_text("fine\n")
+        (copy / "kept.log").write_text("fine")
+        (copy / ".gitignore").write_text("*.log\n")
+        git("add", "--force", "src/a", "kept.log", ".gitignore")
+        git("commit", "--quiet", "-m", "x")
+        commit = git("rev-parse", "HEAD")
+        (copy / "made").write_text("by setup")
+        (copy / "cache.log").write_text("by setup")
+        here = Path.cwd()
+        self.addCleanup(os.chdir, here)
+        # The driver runs in the checkout that the copies take their objects from.
+        os.chdir(copy)
+        tree = review.save_copy(copy, commit)
+        # A tracked file that is ignored, a folder that is now a link, and a new folder.
+        (copy / "kept.log").write_text("planted")
+        (copy / "src/a").unlink()
+        (copy / "src").rmdir()
+        (copy / "src").symlink_to(elsewhere)
+        (copy / "made").unlink()
+        (copy / "made").mkdir()
+        (copy / ".gitattributes").write_text("* text eol=crlf\n")
+        (copy / "made/more").write_text("planted")
+        review.reset_copy(copy, tree)
+        self.assertEqual((copy / "kept.log").read_text(), "fine")
+        self.assertFalse((copy / "src").is_symlink())
+        self.assertEqual((copy / "src/a").read_bytes(), b"fine\n")
+        self.assertEqual((elsewhere / "a").read_text(), "mine")
+        self.assertEqual((copy / "made").read_text(), "by setup")
+        self.assertEqual((copy / "cache.log").read_text(), "by setup")
+        # A link in the copy's own place would send the files somewhere else.
+        copy.rename(self.work / "moved")
+        copy.symlink_to(elsewhere)
+        with self.assertRaises(review.NotDone):
+            review.reset_copy(copy, tree)
+
     def test_a_copy_that_cannot_be_set_up(self):
         for copy, code, key in (("judge", 1, "problem"), ("old", 0, "warnings")):
             with self.subTest(copy):

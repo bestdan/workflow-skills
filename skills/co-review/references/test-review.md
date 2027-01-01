@@ -64,6 +64,7 @@ fix, or if the base branch has moved, because the rules and the judge can be oth
 3. You start a fresh agent with the prompt it gives. The prompt holds the rules, both
    versions and, if the checks that the rules name have ended, the files they saved. It
    does not hold the PR's text, a commit message or anything that this round found.
+   [Keep it to its time](#the-agents-time).
 4. If those checks had not ended, the agent's result is a draft. The early review stops at
    step 5 with it. The final one waits for the checks, unpacks what they saved, and has
    the same agent finish. It stops early if a named check never started and GitHub
@@ -80,6 +81,33 @@ The early one ends as `findings` or `no findings` in place of `posted`.
 
 `summary` gives the time that the agent and the judge took, and the time spent only
 waiting for checks. The first includes any correction.
+
+### The agent's time
+
+**An agent that is stuck reports nothing.** One that waits for an approval does not fail, so
+nothing ends the wait unless you do. The step that starts the agent also gives you a
+`co-review-test-review.py wait` command. It ends when `review_minutes` are over, or a minute
+after the agent has handed over its result. Then cancel the agent and give `--timed-out`.
+One whose agent you have reported as ended says that there is nothing to do.
+
+| You are                       | What holds the limit                                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code, also in T3 Code  | The end of `wait`, in the background, starts a new turn for you, even while the agent waits for an approval                 |
+| Codex                         | You do. Do not count on the end of a background command to wake you: give each `wait_agent` a `timeout_ms` inside the limit |
+| Any, with the agent in a call | Nothing. You are blocked until it ends, so never start it that way. In Claude Code that is `run_in_background: false`       |
+
+No harness stops the agent by itself, and the driver cannot: it can only tell you to.
+[Why it works this way](../../../dev_docs/decisions/2027-01-01-wake-the-lead-when-the-test-reviewer-is-stuck.md).
+
+**A result that was handed over still counts.** The agent's last command is `done`, which
+records the result as it is then. With `--timed-out`, the driver takes a result only if it
+has not changed since, and has the judge read it like any other. Anything else is `not
+done`, and so is a finished draft whose agent did not hand it over again with the checks.
+
+**The tool undoes the planted bugs.** Before the judge or another agent uses the two copies,
+the driver puts back every file that `setup` left, and deletes new ones. It leaves files that
+git ignores, such as installed packages, and files in a submodule as they are. So the agent
+has nothing to tidy up, and needs no git command that could ask for an approval.
 
 ## The rules file
 
@@ -99,15 +127,15 @@ wait_minutes: 20
 Hunt for checks that the change loses. …
 ```
 
-| Key              | Holds                                                                                     |
-| ---------------- | ----------------------------------------------------------------------------------------- |
-| `judge`          | The command that judges a result. The only key that is required                           |
-| `checks`         | The names of the checks to wait for, as the PR shows them                                 |
-| `artifacts`      | The GitHub Actions artifacts to give the agent, saved by the runs of `checks`             |
-| `setup`          | A command to run first in each copy but the base branch's                                 |
-| `wait_minutes`   | How long to wait for `checks`. Default 20, at most 60                                     |
-| `review_minutes` | How long the agent has, for the review and again for a correction. Default 30, at most 90 |
-| `judge_minutes`  | How long one run of `judge` has. Default 10, at most 30                                   |
+| Key              | Holds                                                                             |
+| ---------------- | --------------------------------------------------------------------------------- |
+| `judge`          | The command that judges a result. The only key that is required                   |
+| `checks`         | The names of the checks to wait for, as the PR shows them                         |
+| `artifacts`      | The GitHub Actions artifacts to give the agent, saved by the runs of `checks`     |
+| `setup`          | A command to run first in each copy but the base branch's                         |
+| `wait_minutes`   | How long to wait for `checks`. Default 20, at most 60                             |
+| `review_minutes` | [How long the agent has](#the-agents-time), for each step. Default 30, at most 90 |
+| `judge_minutes`  | How long one run of `judge` has. Default 10, at most 30                           |
 
 A list has one `- item` on each line. Any other value is the rest of its line, as it
 stands. An unknown key is refused.
