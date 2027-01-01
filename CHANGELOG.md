@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.349.1] - 2027-01-01
+
+### Fixes
+
+- check for omissions and use agy IDs [#2106] (#2276) (e924e95c)
+
 ## [2.349.0] - 2027-01-01
 
 ### Features
