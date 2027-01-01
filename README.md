@@ -172,10 +172,13 @@ such as co-review's `.co-review.yml`. The other is a fast-forward by
 `git merge --ff-only --no-overwrite-ignore origin/<branch>`, after a `git fetch`,
 while main has no modified tracked file and is on its default branch. `git pull` is
 refused, because it can replace an ignored file and has no option to prevent that.
-It also warns once when write-work starts in a main checkout on its default
-branch. The owner can bypass it for one Bash call with
+The owner can bypass it for one Bash call with
 `env WORKFLOW_SKILLS_ALLOW_FOREIGN_WRITE=1 <command>`. The refusal does not name
 this on purpose: it is not a route for an agent that was refused.
+
+The same script refuses a write into any repo's main checkout:
+[Writing in a main checkout](#writing-in-a-main-checkout) has the rules and the
+ways to allow one.
 
 The fifth, also on `PreToolUse`
 ([`scripts/guard-pinned-branch.py`](scripts/guard-pinned-branch.py)), applies
@@ -249,6 +252,45 @@ calls, tool output or attachments.
 | [**worktree-teardown**](skills/worktree-teardown/SKILL.md) | `/worktree-teardown <path> \| --branch <branch>`, or auto when a removal fails, refuses, or half-completes | Run the teardown scripts, granted by the command so a typed teardown needs no allow rule, and the mechanics behind them: the submodule force gates, the PR-evidence branch delete, and the half-deleted and locked recovery cases.                      |
 | [**worktree-entry**](skills/worktree-entry/SKILL.md)       | auto when entering, re-entering, or writing into a worktree                                                | Which `EnterWorktree` call reaches a worktree or branch with no prompt, when `ExitWorktree` (`keep`) comes first, the remote-only and unprefixed branch routes, when `path` is right, and what re-entering a shared worktree costs. Not user-invocable. |
 | [**pinned-checkout**](skills/pinned-checkout/SKILL.md)     | auto on a "This checkout is pinned to" refusal, or a checkout undone by the `post-checkout` hook           | How a repo opts in and out of the branch pin, why the guard runs before `git` and no git hook can, the `reference-transaction` trap, which layer covers what the guard lets through, and the one-call override. Not user-invocable.                     |
+
+### Writing in a main checkout
+
+A main checkout is shared, so an edit left there blocks the next `git pull` and
+mixes one task's work into another's. In Claude Code and Codex, the guard refuses
+a command, edit or patch that would change a tracked file, or add one git does
+not ignore, in the main checkout of any repo on the machine. The refusal names
+the way into a worktree.
+
+Still allowed: reading; `git pull`, `merge`, `commit`, `restore` and `worktree
+add`; writing ignored files; anything in a linked worktree; and running a script
+that lives in the repo, whatever it writes. Repos under `/tmp` and hosted or CI
+checkouts are left alone.
+
+To allow a write on purpose:
+
+| For                         | Run                                                     |
+| --------------------------- | ------------------------------------------------------- |
+| One command                 | `env WORKFLOW_SKILLS_ALLOW_MAIN_WRITE=1 <command>`      |
+| One checkout, this session  | `env WORKFLOW_SKILLS_ALLOW_MAIN_WRITE=<checkout> true`  |
+| A repo that works on `main` | `git config workflow-skills.allowMainWrites true` in it |
+
+These are for when the owner says to work in the current checkout. The refusal
+points here and does not spell them out, so that an agent does not reach for
+them by itself.
+
+**What it misses.** The guard reads the command's text before it runs, and lets
+through what it cannot work out. That includes:
+
+- a script file or build tool that writes, such as `just fmt` or `python3 gen.py`
+- a path built at run time, such as `$(pwd)/x`, or read from a file
+- editors and less common tools: `vim`, `ed`, `gawk -i inplace`, `find -delete`
+- Node and Ruby code, unless the path is written out in the call
+- text typed into a shell that is already running, and MCP tools
+
+So a `Stop` hook ([`scripts/main-checkout-notice.py`](scripts/main-checkout-notice.py))
+looks again when the turn ends. If files changed in a main checkout the session
+went near, it shows the user which ones. It changes nothing and tells the agent
+nothing, because another session or the user may have made the edit.
 
 ### Bundled subagents
 

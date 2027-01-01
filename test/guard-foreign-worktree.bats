@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # scripts/guard-foreign-worktree.py — the PreToolUse guard that refuses a write
-# into a worktree the session has not entered, and warns once on the first
-# write in a main checkout sitting on its default branch.
+# into a worktree the session has not entered, or into any repo's main checkout.
+# The second rule's cases are in main-checkout.bats. The fixtures here sit under
+# a scratch root, which that rule leaves alone.
 #
 # This cannot work on command text alone: the verdict depends on which
 # worktree of which repo a path lands in, which the guard learns by asking git.
@@ -23,9 +24,7 @@ setup() {
   setup_test
   HOOK="$REPO_ROOT/scripts/guard-foreign-worktree.py"
   tmp="$TEST_TMPDIR"
-  # Each case gets its own stamp directory unless it is explicitly testing
-  # the once-per-session behaviour, so the warning is never suppressed by a
-  # previous case's stamp.
+  # Each case keeps its session state to itself.
   stamps="$tmp/stamps"
   mkdir -p "$stamps"
 }
@@ -55,7 +54,7 @@ build_fixture() {
 
 own_fixture() { build_fixture "$tmp"; }
 
-# verdict <tool> <cwd> <payload-field> <value> [session] -> deny|warn|allow
+# verdict <tool> <cwd> <payload-field> <value> [session] -> deny|allow
 # The payload is built and the verdict read in bash, so a case costs one
 # process, the guard itself. The guard prints with json.dumps' default
 # separators; reason() below parses a denial in full, as JSON.
@@ -78,7 +77,6 @@ verdict() {
   case $out in
     '') printf 'allow' ;;
     *'"permissionDecision": "deny"'*) printf 'deny' ;;
-    *'"additionalContext": "'[!\"]*) printf 'warn' ;;
     *) printf 'unexpected' ;;
   esac
 }
@@ -648,23 +646,6 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   expect deny Write "$repo" file_path "$newlined/file.txt"
 }
 
-@test "the first write in a main checkout on the default branch warns, once" {
-  expect warn Write "$repo" file_path "$repo/new.txt" warn-once
-  expect allow Write "$repo" file_path "$repo/second.txt" warn-once
-  bash_case warn "$repo" "echo x > $repo/new.txt"
-  bash_case warn "$repo" 'git commit -m x'
-}
-
-@test "reads, bare interpreters, linked worktrees and off-default checkouts do not warn" {
-  local off_default
-  bash_case allow "$repo" 'git status'
-  bash_case allow "$repo" 'python3 scripts/foo.py'
-  expect allow Write "$wt" file_path "$wt/new.txt"
-  off_default="$(new_repo off-default)"
-  git -C "$off_default" checkout -q -b topic
-  expect allow Write "$off_default" file_path "$off_default/new.txt"
-}
-
 # reason <hook> <cwd> <command> — the deny reason that hook gives a Bash call.
 reason() {
   python3 -c '
@@ -729,7 +710,7 @@ hook_layout_worktree() {
 stub_hook() {
   local dir="$tmp/stub"
   mkdir -p "$dir"
-  cp "$HOOK" "$REPO_ROOT/scripts/bash_command.py" "$dir/"
+  cp "$HOOK" "$REPO_ROOT"/scripts/{bash_command,inline_code,main_checkout,shell_scan}.py "$dir/"
   if [ -n "$1" ]; then
     printf '#!/usr/bin/env bash\n%s\n' "$1" >"$dir/worktree-name-for.sh"
     chmod +x "$dir/worktree-name-for.sh"

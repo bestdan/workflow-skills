@@ -117,7 +117,9 @@ STRICT_FILES=(scripts/research-spike.py)
 # guard-pinned-branch.py and guard-enter-by-path.py are run by the harness
 # itself — hooks/hooks.json registers them on PostToolUse and PreToolUse, so
 # they execute on every installed machine. bash_command.py is the parser the
-# two Bash guards import, so it runs wherever they do.
+# two Bash guards import, so it runs wherever they do. main_checkout.py is the
+# other half of the foreign-worktree guard, shell_scan.py and inline_code.py are
+# its readers, and main-checkout-notice.py is its Stop hook.
 CONSUMER_FILES=(
   commands/handlers/assets/*.py
   scripts/local-review/server.py
@@ -162,6 +164,10 @@ CONSUMER_FILES=(
   scripts/co-review-ledger-sync.py
   scripts/worktree-teardown-reminder.py
   scripts/guard-foreign-worktree.py
+  scripts/inline_code.py
+  scripts/main-checkout-notice.py
+  scripts/main_checkout.py
+  scripts/shell_scan.py
   scripts/guard-pinned-branch.py
   scripts/guard-enter-by-path.py
   scripts/session-state-hook.py
