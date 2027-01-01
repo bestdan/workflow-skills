@@ -413,8 +413,8 @@ class ServeTests(Fixture):
     def run_serve(self, *argv: str) -> tuple[int, str, bytes]:
         """Run main() in-process with empty stdin; return (rc, stderr, stdout).
 
-        The refusals below happen before the server starts, so a process per
-        case buys nothing the exit-code tests above do not already cover.
+        The refusals below happen before the server starts, so each case needs
+        no process. test_refuses_empty_root also spawns one, for the exit code.
         """
         stdin = io.TextIOWrapper(io.BytesIO(b""))
         stdout = io.TextIOWrapper(io.BytesIO())
@@ -454,6 +454,16 @@ class ServeTests(Fixture):
         )
         self.assertEqual(rc, 1)
         self.assertIn("export root is empty", err)
+        # main()'s 1 must reach the caller as the process's exit code.
+        out = subprocess.run(
+            [sys.executable, "-I", str(READER)]
+            + ["serve", "--root", "", "--read-log", str(self.read_log)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertIn(b"export root is empty", out.stderr)
 
     def test_read_log_mode(self) -> None:
         c = self.start()
