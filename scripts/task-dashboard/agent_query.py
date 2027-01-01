@@ -527,15 +527,18 @@ def _linear_tickets(conn: sqlite3.Connection, cfg: dict[str, Any]) -> list[Item]
 
 
 def _pr_brief(p: dict[str, Any]) -> dict[str, Any]:
-    """A PR's readiness, as its card reads it."""
-    awaiting = p.get("awaiting")
-    misses = (awaiting or {}).get("queue_misses") or []
+    """A PR's readiness, as its card reads it.
+
+    co_reviewed is True for a confirmed head stamp, False if checked and
+    absent, and None if the result is unknown.
+    """
+    awaiting = p.get("awaiting") or {}
     return {
         "ref": f"{p.get('repo') or ''}#{p.get('number')}",
         "ci": p.get("ci_state"),
         "review": p.get("review_decision"),
         "draft": bool(p.get("is_draft")),
-        "co_reviewed": None if awaiting is None else "co_review" not in misses,
+        "co_reviewed": awaiting.get("stamped"),
     }
 
 

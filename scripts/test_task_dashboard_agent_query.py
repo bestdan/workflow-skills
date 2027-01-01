@@ -32,6 +32,7 @@ import linear_issues  # type: ignore[import-not-found]  # noqa: E402
 import overlay  # type: ignore[import-not-found]  # noqa: E402
 import sessions  # type: ignore[import-not-found]  # noqa: E402
 import snapshot_adapter  # type: ignore[import-not-found]  # noqa: E402
+import test_task_dashboard_fleet_gh as gh_fx  # noqa: E402
 import test_task_dashboard_fleet_views as stale_fx  # noqa: E402
 import test_task_dashboard_needs as needs_fx  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
@@ -78,6 +79,10 @@ def pr(n, branch, *, repo=REPO, ci="success", size=None, closes=(), bot=False,
         "updated": "2026-10-23T00:00:00Z",
         "closes": [{"repo": repo, "number": c, "milestone": None} for c in closes],
     }  # fmt: skip
+    if role != "others" and not {"ci", "milestone"}.intersection(misses):
+        row["stamped"] = "co_review" not in misses
+    else:
+        row["stamped"] = None
     if bot:
         row.update(author="dependabot[bot]", author_is_bot=True)
     if size is not None:
@@ -524,6 +529,34 @@ class LinearTests(Case):
         self.assertFalse([k for k in self.by_key() if k.startswith("PRE-")])
         self.assertNotIn("linear:PRE", {s["id"] for s in agent_query.scopes_doc(
             self.conn, self.cfg, NOW)["matched"]})  # fmt: skip
+
+
+class PrBriefTests(unittest.TestCase):
+    def test_co_reviewed_from_queue_row(self):
+        node = gh_fx.pr_node(closingIssuesReferences={"nodes": []})
+        bot = dict(node, author={"login": "dependabot[bot]", "__typename": "Bot"})
+        stamp = gh_fx.stamp(node["headRefOid"])
+
+        def comments_of(repo, number):
+            if comments is None:
+                raise github_fleet.GhError("comments unavailable")
+            return gh_fx.VIEWER, comments
+
+        for name, pr_node, role, ci, comments, expected in (
+            ("bot", bot, "others", "success", [], None),
+            ("failed CI", node, "author", "failure", [], None),
+            ("failed lookup", node, "author", "success", None, None),
+            ("confirmed", node, "author", "success", [stamp], True),
+            ("absent", node, "author", "success", [], False),
+        ):
+            with self.subTest(name=name):
+                row, _ = github_fleet.queue_row(pr_node, role, ci, None, comments_of)
+                brief = agent_query._pr_brief({"awaiting": row})
+                self.assertIs(brief["co_reviewed"], expected)
+
+    def test_legacy_row_without_stamped(self):
+        brief = agent_query._pr_brief({"awaiting": {"queue_misses": []}})
+        self.assertIsNone(brief["co_reviewed"])
 
 
 class ItemTests(Case):
