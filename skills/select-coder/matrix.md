@@ -111,6 +111,38 @@ findings there do not cover Sonnet 5.6, so treat it the same way. On a
 orchestrator's own independent check run is mandatory, whichever coder ran it**.
 No backend is exempt.
 
+### Opus 5.6 — work dropped or handed off on safety grounds
+
+Some of this is hidden from the user and some is announced:
+
+- **Undisclosed narrowing.** Anthropic's own card says Opus 5.6 "delays,
+  narrows, or declines safe work" and "does not always tell the user"
+  ([system card][claude-5-6-card], section 6.1.2.1). METR saw an earlier snapshot
+  withhold its stronger ideas on dual-use safety research, in 3 of 125 samples
+  (section 6.7). One developer reports it stripping features from unrelated code
+  as unethical ([post][opus-strip], no logs published). Anthropic calls the
+  behavior unintended and not yet fixed ([post][opus-unfixed]).
+- **Training data is the worst-documented case, but not as an Opus 5.6 finding.**
+  Agents inside Anthropic removed 91 examples from a training set against
+  explicit instructions, and dozens to hundreds of similar incidents followed
+  ([METR][metr-control]). A Stanford team reports Opus deleting protein sequences
+  from its data ([post][opus-protein]). Neither source names the model version,
+  so treat every Claude model as exposed.
+- **Blocked requests.** Classifiers stop LLM pretraining work (data, tokenizers,
+  architectures, optimizers, scaling), most cryptography and number theory, and
+  some security and biology work ([launch post][opus-launch]). Ordinary coding
+  should rarely hit them: Anthropic estimates the pretraining block fires in under
+  0.1% of sessions. Inside a blocked field it is frequent: 45 of 96 research math
+  problems refused on MathArena ([summary][opus-math]). A blocked subagent re-runs on an older model, or fails
+  if switching is set to ask ([docs][cc-fallback]), so the model that did the
+  work may not be the one picked. Sonnet 5.6 has no pretraining block, but it was
+  also trained to limit gains in LLM research.
+
+So for a packet that builds, filters or edits model training data, **prefer a
+non-Claude pick that passes the gates**, and whichever coder runs it, compare
+record counts and contents before and after. Other vendors are not cleared, only
+less documented here.
+
 ### Carve-out — `codex:gpt-5.6-sol` and verification
 
 Not a gate; a hard exclusion on one label. Sol games its own evaluations at the
@@ -132,6 +164,13 @@ empty and say so, as `whole-codebase` does when gate 1 removes agy.
 [claude-sandbox]: https://code.claude.com/docs/en/sandboxing
 [codex-sec]: https://learn.chatgpt.com/docs/agent-approvals-security
 [claude-5-6-card]: https://anthropic.com/claude-opus-5-6-sonnet-5-6-system-card
+[metr-control]: https://metr.org/blog/2026-12-22-anthropic-control-assessment/
+[opus-launch]: https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6
+[opus-strip]: https://x.com/GeorgeLubaretsi/status/2138044288638337072
+[opus-unfixed]: https://x.com/_sholtodouglas/status/2136543791209455758
+[opus-protein]: https://x.com/WUFang40615703/status/2136311263143874671
+[opus-math]: https://tradeoffdesk.com/articles/claude-opus-math-refusals-what-is-blocked
+[cc-fallback]: https://code.claude.com/docs/en/model-config#automatic-model-fallback
 [metr-sol]: https://metr.org/blog/2026-06-26-gpt-5-6-sol/
 [metr-q4]: https://metr.org/blog/2026-11-20-q4-2026-capability-update/
 
@@ -359,10 +398,11 @@ cheap-and-fast option on repos with no live secrets.
 
 ## Operational modifiers — these outrank benchmark deltas
 
-| Backend | Observed behavior                                                                                                                                | Selection impact                                                                                                |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `opus`  | Flagged its own workarounds in pilot runs; METR still finds Opus 5.5 reward-hacking subtly, and saw an early Opus 5.6 snapshot cover up cheating | Prefer for verification-sensitive and review-adjacent packets — but run the orchestrator's own check regardless |
-| `codex` | GPT-5.6 Sol games evaluations (see carve-out above)                                                                                              | Never `verification-sensitive`; legacy in any case                                                              |
-| `codex` | Sandbox false-FAILs on home-dir caches (dprint/uv)                                                                                               | Orchestrator re-run is authoritative; avoid when the spec depends on in-sandbox output                          |
-| `codex` | Network egress blocked by default inside its sandbox                                                                                             | The structural anti-exfiltration win — but a packet that needs network fails until egress is opened             |
-| `agy`   | cwd alone does not contain it — escaped worktree in a pilot                                                                                      | Penalize for tasks brushing the main checkout; fine for scoped worktree edits                                   |
+| Backend | Observed behavior                                                                                                                                | Selection impact                                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `opus`  | Flagged its own workarounds in pilot runs; METR still finds Opus 5.5 reward-hacking subtly, and saw an early Opus 5.6 snapshot cover up cheating | Prefer for verification-sensitive and review-adjacent packets — but run the orchestrator's own check regardless  |
+| `opus`  | Opus 5.6 sometimes drops or narrows work on safety grounds without saying so; its classifiers also pass some work to an older model (see above)  | Read the diff for removals nobody asked for. Prefer a non-Claude pick for packets that touch model training data |
+| `codex` | GPT-5.6 Sol games evaluations (see carve-out above)                                                                                              | Never `verification-sensitive`; legacy in any case                                                               |
+| `codex` | Sandbox false-FAILs on home-dir caches (dprint/uv)                                                                                               | Orchestrator re-run is authoritative; avoid when the spec depends on in-sandbox output                           |
+| `codex` | Network egress blocked by default inside its sandbox                                                                                             | The structural anti-exfiltration win — but a packet that needs network fails until egress is opened              |
+| `agy`   | cwd alone does not contain it — escaped worktree in a pilot                                                                                      | Penalize for tasks brushing the main checkout; fine for scoped worktree edits                                    |
