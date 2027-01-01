@@ -31,17 +31,14 @@ TWO DECISIONS, ONE HOOK.
      is a write into the main checkout from a linked worktree, except writing
      (not removing) an ignored, untracked file, or a fast-forward from
      upstream (`_main_local`).
-  2. The first write of a session standing in a MAIN checkout on its default
-     branch emits a non-blocking warning: write-work belongs in a worktree.
-     Non-blocking so a deliberate one-line fix still goes through.
+  2. A write that changes a tracked file, or adds one git does not ignore, in
+     the MAIN checkout of ANY repo is DENIED, wherever the session stands. That
+     half lives in ``main_checkout.py``, with its own stricter idea of what
+     counts as a write: it judges the session's own checkout, where a false
+     denial blocks ordinary work.
 
-The second is delivered as ``hookSpecificOutput.additionalContext``, not on
-stderr. Claude Code sends stderr from a hook that exits
-0 to the debug log only — never the transcript, and the model never sees it —
-so an exit-0 stderr warning would have been invisible to the one reader who can
-act on it. ``permissionDecision: "allow"`` is deliberately NOT set: that would
-short-circuit the permission system for the very calls this is watching, which
-is a far larger change than the warning is worth.
+CODEX runs this too. Its edit tool is ``apply_patch``, whose payload carries the
+patch in ``tool_input.command``.
 
 READS ARE NOT DENIED, WRITES ARE. Per-command path flags (``rg <pattern>
 <path>``, ``git -C <path> log``) are the recommended way to READ another tree
@@ -64,7 +61,6 @@ Anything not matched produces no output and falls through to the normal flow.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -76,6 +72,7 @@ import sys
 # parser is found by this file's own directory rather than by an install path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import main_checkout  # noqa: E402  (needs the sys.path entry above)
 from bash_command import (  # noqa: E402  (needs the sys.path entry above)
     REDIRECT,
     SEGMENT_SPLIT,
@@ -734,6 +731,8 @@ _WRITE_REDIRECT = re.compile(
 )
 
 PATH_KEYS = ("file_path", "notebook_path")
+# `apply_patch` is Codex's edit tool. Its patch arrives in `command`.
+TOOLS = {"Bash", "Edit", "Write", "NotebookEdit", "apply_patch"}
 
 
 def _git(cwd: str, *args: str) -> str | None:
@@ -890,10 +889,7 @@ def _bypassed(cmd: str) -> bool:
 # the target of a `cd`, or anything named near an interpreter whose code this
 # guard cannot read.
 #
-# Both deny a foreign worktree, because a reach into one is the failure. Only
-# DEFINITE arms the main-checkout warning, so `python3 scripts/foo.py` in the
-# main checkout — a read as far as anything here can tell — does not spend the
-# session's one warning on itself.
+# Both deny a foreign worktree, because a reach into one is the failure.
 DEFINITE = "definite"
 REACH = "reach"
 # A `git merge --ff-only --no-overwrite-ignore origin/<branch>`: a DEFINITE
@@ -1191,37 +1187,31 @@ def _reason(
     )
 
 
-WARN = (
-    "This is the MAIN checkout and it is on the default branch, and this is the "
-    "session's first write to it. Write-work belongs in its own worktree: "
-    "create the worktree first with EnterWorktree, and do the editing there. "
-    "Not blocking — a deliberate one-line fix is fine, and this fires once per session."
-)
-
-
-def _warned_already(session: str | None) -> bool:
-    """Whether this session has had the warning, stamping it if not.
-
-    Keyed by session id, and hashed because the id arrives as untrusted hook
-    stdin and is interpolated into a path. A session with no id is treated as
-    already warned rather than warned on every call.
-    """
-    if not session:
-        return True
-    state_dir = os.path.join(
-        os.environ.get("TMPDIR", "/tmp"), "claude-foreign-worktree"
+def _main_reason(target: str, top: str, own_main: str | None) -> str:
+    """Why a write into a main checkout is refused, and the way out of it."""
+    where = shlex.quote(top)
+    routes = ""
+    if top == own_main:
+        routes = (
+            "  - In a T3 Code thread, call `t3_worktree_handoff`. It moves the thread and "
+            "keeps the conversation.\n"
+            "  - In Claude Code, call `EnterWorktree` with a `name`.\n"
+            "  - Otherwise, run "
+        )
+    else:
+        routes = "  - Run "
+    return (
+        f"{top} is a MAIN checkout, and this would change {target} there. Other "
+        "sessions and the user share that checkout, and uncommitted files in it break "
+        "their next pull.\n\n"
+        "Nothing was written. Do the work in a linked worktree:\n"
+        f"{routes}`git -C {where} worktree add <path> -b <branch>`, which is "
+        "allowed from here. Then run commands with <path> as their working directory, "
+        "and patch files by their full path under it.\n"
+        "  - Do not look for another way to write the same file here. If the user told "
+        "you to work in this checkout, their instructions or the workflow-skills "
+        'README, under "Writing in a main checkout", say how.'
     )
-    try:
-        os.makedirs(state_dir, mode=0o700, exist_ok=True)
-        os.chmod(state_dir, 0o700)
-        stamp = os.path.join(state_dir, hashlib.sha256(session.encode()).hexdigest())
-        # One atomic create, so parallel calls cannot both see no stamp.
-        os.close(os.open(stamp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        return False
-    except FileExistsError:
-        return True
-    except OSError:
-        return True  # cannot remember: stay quiet rather than warn every call
 
 
 def _emit(payload: dict) -> None:
@@ -1231,101 +1221,93 @@ def _emit(payload: dict) -> None:
 def _deny(target: str, holder: str, cwd: str) -> None:
     is_main = _is_main_checkout(holder)
     name = None if is_main else _name_for(holder, cwd)
+    _refuse(_reason(target, holder, name, is_main=is_main))
+
+
+def _refuse(reason: str) -> None:
     _emit(
         {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": _reason(
-                    target, holder, name, is_main=is_main
-                ),
+                "permissionDecisionReason": reason,
             }
         }
     )
 
 
-def _warn() -> None:
-    # No permissionDecision: this must not touch the permission flow. See the
-    # module docstring for why the warning is not written to stderr.
-    _emit(
-        {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": WARN,
-            },
-            "systemMessage": WARN,
-        }
-    )
+def _foreign_write(data: dict) -> tuple[str, str] | None:
+    """``(target, worktree)`` for a write into a worktree of this repo that the
+    session has not entered, or None."""
+    tool = data.get("tool_name")
+    tool_input = data.get("tool_input", {}) or {}
+    cwd = data.get("cwd") or os.getcwd()
+
+    if tool == "Bash":
+        targets = list(_write_targets(tool_input.get("command", ""), cwd))
+    elif tool == "apply_patch":
+        # Codex patches from its session's directory and has no `EnterWorktree`,
+        # so a path into the worktree it made is its only way to patch there.
+        # `main_checkout` still judges a patch into a main checkout.
+        return None
+    else:
+        raw = next(
+            (
+                tool_input[k]
+                for k in PATH_KEYS
+                if isinstance(tool_input.get(k), str) and tool_input[k]
+            ),
+            None,
+        )
+        resolved = expand(raw, cwd) if raw else None
+        targets = [(_real(resolved), DEFINITE)] if resolved else []
+    if not targets:
+        return None
+
+    own_top = _git(cwd, "rev-parse", "--show-toplevel")
+    if not own_top:
+        return None  # not in a repo: no worktree here is the session's own
+    own_top = _real(own_top)
+    roots = _worktrees(cwd)
+    if roots is None:
+        return None  # cannot enumerate: fail open rather than guess
+    foreign = [r for r in roots if r != own_top]
+    for target, grade in targets:
+        holder = _owning_foreign(target, own_top, foreign)
+        if holder and not _main_local(target, grade, holder, roots):
+            return target, holder
+    return None
 
 
 def main() -> None:
     try:
         data = json.load(sys.stdin)
+        if data.get("tool_name") not in TOOLS:
+            return
+        cwd = data.get("cwd") or os.getcwd()
+        command = (data.get("tool_input") or {}).get("command", "")
+        if data["tool_name"] == "Bash" and (not command or _bypassed(command)):
+            return
     except Exception:
         return  # malformed payload: don't interfere with normal flow
 
+    # Each check fails open on its own: a guard that breaks the session is
+    # worse than what it prevents, and one failing must not disarm the other.
+    # Neither harness shows stderr, but a caller that logs it can.
     try:
-        tool = data.get("tool_name")
-        tool_input = data.get("tool_input", {}) or {}
-        cwd = data.get("cwd") or os.getcwd()
-
-        if tool == "Bash":
-            cmd = tool_input.get("command", "")
-            if not cmd or _bypassed(cmd):
-                return
-            targets = list(_write_targets(cmd, cwd))
-        elif tool in {"Edit", "Write", "NotebookEdit"}:
-            raw = next(
-                (
-                    tool_input[k]
-                    for k in PATH_KEYS
-                    if isinstance(tool_input.get(k), str) and tool_input[k]
-                ),
-                None,
-            )
-            if raw is None:
-                return
-            resolved = expand(raw, cwd)
-            if not resolved:
-                return
-            targets = [(_real(resolved), DEFINITE)]
-        else:
+        found = _foreign_write(data)
+        if found:
+            _deny(*found, cwd)
             return
-
-        if not targets:
-            return
-
-        own_top = _git(cwd, "rev-parse", "--show-toplevel")
-        if not own_top:
-            return  # not in a repo: nothing here is a worktree question
-        own_top = _real(own_top)
-
-        roots = _worktrees(cwd)
-        if roots is None:
-            return  # cannot enumerate: fail open rather than guess
-        foreign = [r for r in roots if r != own_top]
-
-        for target, grade in targets:
-            holder = _owning_foreign(target, own_top, foreign)
-            if holder and not _main_local(target, grade, holder, roots):
-                _deny(target, holder, cwd)
-                return
-
-        # No foreign write. The remaining question is whether write-work is
-        # happening in a main checkout that should be left alone.
-        if not any(g != REACH and _inside(t, own_top) for t, g in targets):
-            return
-        git_dir = _git(cwd, "rev-parse", "--path-format=absolute", "--git-dir")
-        common = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        if not git_dir or git_dir != common:
-            return  # a linked worktree: this session is already isolated
-        head = _git(cwd, "branch", "--show-current")
-        if not head or head != _default_branch(cwd):
-            return
-        if not _warned_already(data.get("session_id")):
-            _warn()
-    except Exception:
-        return  # a guard that breaks the session is worse than what it prevents
+    except Exception as error:
+        print(f"foreign-worktree check: {error!r}", file=sys.stderr)
+    try:
+        refused = main_checkout.refusal(data)
+        if refused:
+            own_main = main_checkout.main_checkout_of(_real(cwd))
+            _refuse(_main_reason(*refused, own_main))
+    except Exception as error:
+        print(f"main-checkout check: {error!r}", file=sys.stderr)
 
 
 def _default_branch(cwd: str) -> str | None:
