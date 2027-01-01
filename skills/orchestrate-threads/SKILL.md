@@ -45,8 +45,9 @@ A child's message, the person's message and your own check all start the same wa
      No report will come, because the thread cannot send one;
    - ended without reporting: read its last message, then resume it or ask it;
    - checks finished but the owner has not noticed: wake the owner.
-3. **Close what is finished:** once a PR has merged, settle its thread. A thread
-   that is still running cannot be settled, so retry on the next wake.
+3. **Close what is finished:** settle a PR's thread once the PR has merged, and a
+   question's once it has reported the answer. A thread that is still running cannot
+   be settled, so retry on the next wake.
 4. **Start what is unblocked,** within the limits: work the person asked for, or
    the next item in the agreed plan. Your own ideas are suggestions; offer them.
 5. **Write a note** if the plan changed.
