@@ -21,6 +21,8 @@ task	prompts/task-named-issue.txt	6
 analysis-pipeline	prompts/analysis-pipeline.txt	6
 break-down-task	prompts/break-down-task.txt	6
 orchestrate-coders	prompts/orchestrate-coders.txt	6
+orchestrate-threads	prompts/orchestrate-threads.txt	6
+orchestrate-threads	prompts/orchestrate-threads-stuck.txt	6
 select-coder	prompts/select-coder.txt	6
 assess-task	prompts/assess-task.txt	6
 tutor	prompts/tutor.txt	6
