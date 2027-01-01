@@ -2913,7 +2913,10 @@ class TestReviewEndsTests(TestReviewCase):
         self.begin_review()
         self.judged("0 fine", 0)
         (self.work / "result").write_text("2 other")
+        # The judge can have left a bug behind.
+        (self.work / "old/b.py").write_text("planted = 1\n")
         self.assertIn("check --work", self.phase_answer("again")["next"])
+        self.assertFalse((self.work / "old/b.py").exists())
         self.assertEqual(self.comments(), [])
 
     def test_a_round_that_wants_another_leaves_the_review_to_it(self):

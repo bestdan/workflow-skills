@@ -516,7 +516,11 @@ def start_reviewing(work: Path, plan: Dict[str, Any], checkout: str) -> Path:
     save_plan(work, plan)
     # An earlier one was for the draft.
     unlink_plain(work / "out" / "done.json")
-    (work / "saved").mkdir(exist_ok=True)
+    saved = work / "saved"
+    # `setup` ran the pull request's code, and the agent writes where this leads.
+    if saved.is_symlink() or (saved.exists() and not saved.is_dir()):
+        raise NotDone(f"{saved} is not a folder that the tool made")
+    saved.mkdir(exist_ok=True)
     where = work / "prompt.md"
     replace_plain(where, prompt(work, plan, checkout))
     return where
@@ -738,7 +742,8 @@ def wait(work: Path, plan: Dict[str, Any]) -> int:
         try:
             step = json.loads(read_plain(work / "plan.json")).get("step")
         except (OSError, ValueError):
-            step = None
+            # Only a review that is over has no folder. Anything else must not stop the clock.
+            step = plan.get("step") if work.exists() else None
         if step is None or step != plan.get("step"):
             # Its end still wakes the lead, whose next agent can be at work by now.
             print("WAIT: this agent was reported as ended, so there is nothing to do")

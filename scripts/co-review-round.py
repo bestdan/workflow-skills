@@ -5720,6 +5720,7 @@ def judge_tests(
     # Read once, so that what is posted is what was judged.
     result = settled_result(kept)
     if found is None or found["result"] != test_review_script.digest(result):
+        reset_copies(kept)
         check_step(run_id, kept)
     keep_output(run_id, kept, "check")
     if found["code"] is None:

@@ -186,6 +186,27 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(now[0], ends_at)
                 self.assertIn(says, said.getvalue())
 
+    def test_the_wait_goes_on_without_a_plan_that_can_be_read(self):
+        plan = {**self.plan(review_minutes=2), "step": 1}
+        for over, ends_at in ((False, 120), (True, 0)):
+            with self.subTest(over=over):
+                now = [0.0]
+                review.replace_plain(self.work / "plan.json", "{")
+                if over:
+                    review.remove(self.work)
+                with mock.patch.object(review, "time") as clock:
+                    clock.time.side_effect = lambda: now[0]
+                    clock.sleep.side_effect = lambda s: now.__setitem__(0, now[0] + s)
+                    self.quietly(review.wait, plan)
+                self.assertEqual(now[0], ends_at)
+
+    def test_the_agents_own_folder_is_never_a_link(self):
+        elsewhere = self.work / "elsewhere"
+        elsewhere.mkdir()
+        (self.work / "saved").symlink_to(elsewhere)
+        with self.assertRaises(review.NotDone):
+            review.start_reviewing(self.work, self.plan(), "/checkout")
+
     def test_a_copy_goes_back_to_what_setup_left(self):
         """Beyond a changed file: what only git's own rules for files decide."""
         copy, elsewhere = self.work / "new", self.work / "elsewhere"
