@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Delete a local branch once a merged PR proves it is spent, and clear the
-# [branch "..."] stanza that outlives it.
+# Delete a local branch once a merged PR proves it is spent, or origin is shown
+# to hold every commit on it, and clear the [branch "..."] stanza that outlives
+# it.
 #
 #   scripts/branch-remove.sh [--check] [--reason-code] <branch> [root]
 #
@@ -37,8 +38,10 @@
 # So the gate here is PR state, and the tip has to match a head some merged PR
 # actually merged INTO THE DEFAULT BRANCH — a name is not an identity, and a
 # merge into the wrong base is not a merge at all for the purpose of deleting.
-# The one exception needs no PR: a tip already on origin's default branch has
-# nothing left to lose. See the notes on each step below.
+# Two exceptions need no PR, because deleting the local ref loses nothing: a tip
+# already on origin's default branch, and a tip that origin's own copy of the
+# branch holds right now. The second is not "landed", so --check ignores it. See
+# the notes on each step below.
 
 set -uo pipefail
 
@@ -252,15 +255,55 @@ if [ -n "$default" ] && [ -n "$tip" ] \
   finish "its tip is already on origin/$default" "its tip is already on origin/$default"
 fi
 
+# Does origin's copy of this branch hold the tip right now? If so the local ref
+# is a spare copy, whatever the PR's state: the usual case is the branch a review
+# fetched from someone else's open PR.
+#
+# This is not the upstream match the header warns about. `-d` compares against
+# the remote-tracking ref, which still matches after the branch is deleted on
+# origin, and then the local ref may be the last copy. This asks origin itself.
+# It also claims less: the work is safe there, not that it landed.
+#
+# ls-remote matches its pattern against the tail of a ref name, so the exact name
+# is picked out of the answer. When origin has moved past the tip, its commit is
+# usually not local and ancestry has no answer, so the objects are fetched; the
+# refspec names no destination and the empty refmap ignores any configured one (a
+# mirror maps onto local branches), so no ref moves. Every failure (no network,
+# no remote, a rewritten branch) falls through to the PR gate.
+pushed=
+origin_holds_tip() { # sets `pushed` to how the tip compares
+  local ref="refs/heads/$branch" sha
+  export GIT_TERMINAL_PROMPT=0
+  sha=$(git -C "$root" ls-remote origin "$ref" 2>/dev/null </dev/null \
+    | awk -v r="$ref" '$2 == r { print $1 }') || return 1
+  [ -n "$sha" ] || return 1
+  if [ "$sha" = "$tip" ]; then
+    pushed="identical to origin, nothing unpushed"
+    return 0
+  fi
+  if ! git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null; then
+    git -C "$root" fetch --quiet --no-tags --no-recurse-submodules --refmap= \
+      origin "$ref" >/dev/null 2>&1 </dev/null || return 1
+  fi
+  git -C "$root" merge-base --is-ancestor "$tip" "$sha" 2>/dev/null || return 1
+  pushed="behind origin, nothing unpushed"
+}
+
+# Not under --check, which answers "did this land" for callers that would act on
+# a yes; an open PR's branch is on origin and has not landed.
+if [ -z "$check" ] && [ -n "$tip" ] && origin_holds_tip; then
+  finish "" "$pushed"
+fi
+
 # Merge state comes from the PR, never from ancestry, for the reason in the
 # header: a squash-merging repo makes `--is-ancestor` call every merged branch
 # unmerged. That is also why the delete is -D and not -d — -d answers the
 # question this gate exists to replace, and answers it wrongly.
 #
-# The lookup is the only network call here, and it is allowed to fail. Sandboxed
-# there is no network at all; unattended there may be no gh auth; either way the
-# answer is the same as "not merged" — keep the branch. A kept branch costs one
-# `git branch -D` later, while a wrongly deleted one costs the work.
+# The lookup needs the network, and it is allowed to fail. Sandboxed there is no
+# network at all; unattended there may be no gh auth; either way the answer is the
+# same as "not merged" — keep the branch. A kept branch costs one `git branch -D`
+# later, while a wrongly deleted one costs the work.
 #
 # Ask for head commits rather than a count, because a name is not an identity. A
 # merged PR proves that *some* commit under this branch name landed; it says
@@ -299,11 +342,10 @@ if [ -z "$merged" ]; then
 fi
 
 # The gh fallback for the default is only asked once there is something to
-# compare it against, so the ordinary unmerged path still costs exactly one
-# network call. This takes a `root` and is documented against any repo, so it
-# cannot assume `main` — and the pr-list call above already proved the network
-# is up, so the fallback is worth taking only when origin/HEAD is missing, never
-# in preference to it.
+# compare it against, so the ordinary unmerged path never pays for it. This takes
+# a `root` and is documented against any repo, so it cannot assume `main` — and
+# the pr-list call above already proved the network is up, so the fallback is
+# worth taking only when origin/HEAD is missing, never in preference to it.
 if [ -z "$default" ]; then
   default_src="gh repo view"
   default=$(cd "$root" 2>/dev/null && gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null)

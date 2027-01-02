@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # Every gate in scripts/branch-remove.sh, ported case-for-case from the recipe
 # suite it replaces. Its job is that a branch is deleted only on PR evidence that
-# the commit it points at NOW actually merged, and that every refusal says which
+# the commit it points at NOW actually merged, or on proof that origin holds it,
+# and that every refusal says which
 # gate ruled rather than exiting 0 the way bare `git branch -d` does.
 #
 # `gh` is stubbed throughout. The gate asks it whether the branch merged, so a
@@ -348,6 +349,86 @@ on_origin_main() { git -C "$REPO" update-ref refs/remotes/origin/main "${1:-main
   assert_failure 3
   assert has_branch heldscratch
   assert_output --partial "checked out at"
+}
+
+# ------------------------------------------------- origin holds the same commits
+
+# A real remote, because the gate asks origin itself. `theirs` stands in for the
+# teammate whose open PR a review fetched. gh answers "no merged PR" throughout.
+with_origin() { # branch
+  git init -q --bare "$TEST_TMPDIR/origin.git"
+  git -C "$REPO" remote add origin "$TEST_TMPDIR/origin.git"
+  git -C "$REPO" switch -q -c "$1" main
+  git -C "$REPO" commit -q --allow-empty -m work
+  git -C "$REPO" switch -q main
+  git -C "$REPO" push -q origin main "$1"
+  gh_says 0 ""
+}
+theirs() { # branch git-args...
+  git clone -q -b "$1" "$TEST_TMPDIR/origin.git" "$TEST_TMPDIR/theirs"
+  git -C "$TEST_TMPDIR/theirs" "${@:2}"
+  git -C "$TEST_TMPDIR/theirs" push -q --force origin "$1"
+}
+
+@test "a branch identical to origin's is deleted with no merged PR, but --check does not call it landed" {
+  with_origin fetched
+  run_br "$REPO" --check --reason-code fetched
+  assert_failure 3
+  assert_line "reason=no_merged_pr"
+  assert has_branch fetched
+
+  run_br "$REPO" fetched
+  assert_success
+  refute has_branch fetched
+  assert_output --partial "deleted branch fetched — identical to origin, nothing unpushed"
+}
+
+@test "a branch origin has moved past is deleted, though the new commit was not local" {
+  with_origin behindorigin
+  theirs behindorigin commit -q --allow-empty -m more
+  run_br "$REPO" behindorigin
+  assert_success
+  refute has_branch behindorigin
+  assert_output --partial "behind origin, nothing unpushed"
+}
+
+@test "a branch with a commit origin lacks is kept" {
+  with_origin unpushed
+  git -C "$REPO" switch -q unpushed
+  git -C "$REPO" commit -q --allow-empty -m local-only
+  git -C "$REPO" switch -q main
+  run_br "$REPO" unpushed
+  assert_failure 3
+  assert has_branch unpushed
+  assert_output --partial "no merged PR"
+}
+
+@test "a branch origin rewrote is kept, since origin no longer holds its commit" {
+  with_origin rewritten
+  theirs rewritten commit -q --amend --allow-empty -m reworded
+  run_br "$REPO" rewritten
+  assert_failure 3
+  assert has_branch rewritten
+}
+
+@test "a fetch refspec that mirrors onto local branches does not move the branch" {
+  with_origin mirrored
+  theirs mirrored commit -q --amend --allow-empty -m reworded
+  git -C "$REPO" config remote.origin.fetch '+refs/heads/*:refs/heads/*'
+  local before
+  before=$(tip_of mirrored)
+  run_br "$REPO" mirrored
+  assert_failure 3
+  assert_equal "$(tip_of mirrored)" "$before"
+}
+
+@test "a branch deleted on origin is kept, though origin/<branch> still matches" {
+  with_origin gone
+  git -C "$TEST_TMPDIR/origin.git" update-ref -d refs/heads/gone
+  assert_equal "$(git -C "$REPO" rev-parse refs/remotes/origin/gone)" "$(tip_of gone)"
+  run_br "$REPO" gone
+  assert_failure 3
+  assert has_branch gone
 }
 
 # ------------------------------------------------------------------ checked out

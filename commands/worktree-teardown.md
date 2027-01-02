@@ -17,7 +17,8 @@ Arguments: `$ARGUMENTS`
   "${CLAUDE_PLUGIN_ROOT}/scripts/worktree-remove.sh" "<path>"
   ```
 
-- **`--branch <branch> [<repo-root>]`** → delete the branch alone, on PR evidence:
+- **`--branch <branch> [<repo-root>]`** → delete the branch alone, once its PR merged or origin holds
+  every commit on it:
 
   ```bash
   "${CLAUDE_PLUGIN_ROOT}/scripts/branch-remove.sh" "<branch>"
