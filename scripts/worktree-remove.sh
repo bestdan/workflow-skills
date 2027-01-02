@@ -27,7 +27,8 @@
 # below. The branch delete is the opposite kind of step: it never fails the run.
 # It is gated on PR state rather than on ancestry (a squash-merging repo makes
 # ancestry useless) — and on the branch tip matching a head a merged PR actually
-# merged, since a name alone says nothing about where it points now. A gate that
+# merged, since a name alone says nothing about where it points now. A branch
+# whose every commit is on origin goes too, merged or not. A gate that
 # cannot be evaluated — no network, no gh auth — keeps the branch and says so.
 # That half lives in scripts/branch-remove.sh, which this calls.
 #
