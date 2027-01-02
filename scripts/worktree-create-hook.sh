@@ -34,9 +34,9 @@
 # not applied: untracked files such as .env are not copied into the worktree.
 #
 # A re-used name is not an error. scripts/worktree-remove.sh keeps the branch
-# when no merged PR vouches for it, so the branch outliving its directory is
-# the routine case: re-attach it. A worktree already registered at the path on
-# that branch is handed back as-is.
+# when neither a merged PR nor origin is shown to hold its commits, so a branch
+# can outlive its directory: re-attach it. A worktree already registered at the
+# path on that branch is handed back as-is.
 #
 # Covered by test/worktree-create-hook.bats.
 set -euo pipefail

@@ -411,6 +411,17 @@ theirs() { # branch git-args...
   assert has_branch rewritten
 }
 
+@test "a fetch refspec that mirrors onto local branches does not move the branch" {
+  with_origin mirrored
+  theirs mirrored commit -q --amend --allow-empty -m reworded
+  git -C "$REPO" config remote.origin.fetch '+refs/heads/*:refs/heads/*'
+  local before
+  before=$(tip_of mirrored)
+  run_br "$REPO" mirrored
+  assert_failure 3
+  assert_equal "$(tip_of mirrored)" "$before"
+}
+
 @test "a branch deleted on origin is kept, though origin/<branch> still matches" {
   with_origin gone
   git -C "$TEST_TMPDIR/origin.git" update-ref -d refs/heads/gone

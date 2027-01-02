@@ -267,8 +267,9 @@ fi
 # ls-remote matches its pattern against the tail of a ref name, so the exact name
 # is picked out of the answer. When origin has moved past the tip, its commit is
 # usually not local and ancestry has no answer, so the objects are fetched; the
-# refspec names no destination, so no local branch moves. Every failure (no
-# network, no remote, a rewritten branch) falls through to the PR gate.
+# refspec names no destination and the empty refmap ignores any configured one (a
+# mirror maps onto local branches), so no ref moves. Every failure (no network,
+# no remote, a rewritten branch) falls through to the PR gate.
 pushed=
 origin_holds_tip() { # sets `pushed` to how the tip compares
   local ref="refs/heads/$branch" sha
@@ -281,7 +282,7 @@ origin_holds_tip() { # sets `pushed` to how the tip compares
     return 0
   fi
   if ! git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null; then
-    git -C "$root" fetch --quiet --no-tags --no-recurse-submodules \
+    git -C "$root" fetch --quiet --no-tags --no-recurse-submodules --refmap= \
       origin "$ref" >/dev/null 2>&1 </dev/null || return 1
   fi
   git -C "$root" merge-base --is-ancestor "$tip" "$sha" 2>/dev/null || return 1
